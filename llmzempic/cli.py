@@ -9,13 +9,19 @@ import webbrowser
 
 from .workspace import Workspace
 
+ALLOW_HOST_HELP = (
+	"Also answer requests addressed to this host name (repeatable), e.g. a reverse proxy or tunnel's name. "
+	"Bound to localhost, only localhost, 127.0.0.1 and [::1] are answered otherwise."
+)
+
 
 def cmd_ui(args):
 	import uvicorn
 
+	from .local_hosts import allowed_hosts
 	from .server import create_app
 
-	app = create_app(Workspace(args.workspace))
+	app = create_app(Workspace(args.workspace), allowed_hosts=allowed_hosts(args.host, args.allow_host))
 	url = f"http://{'localhost' if args.host in ('127.0.0.1', '0.0.0.0') else args.host}:{args.port}/"
 	print(f"Llmzempic is running at {url}  (workspace: {app.state.workspace.root})")
 	if not args.no_browser:
@@ -211,6 +217,7 @@ def cmd_serve(args):
 	from .decision_monitor import SERVE_DIR, DecisionLog
 	from .decision_server import Ensemble, Route, create_decision_app, parse_named, parse_route, unique_names
 	from .decisions import DecisionError
+	from .local_hosts import allowed_hosts
 
 	sources = [(name, Path(value).expanduser().resolve(), None) for name, value in parse_named(args.run)]
 	sources += [(name, None, value) for name, value in parse_named(args.model)]
@@ -242,7 +249,7 @@ def cmd_serve(args):
 			folder = Path(args.log_dir).expanduser() / m.name if args.log_dir else getattr(m, "source", None) and m.source / SERVE_DIR
 			if folder:
 				logs[m.name] = DecisionLog(folder, log_inputs=not args.no_log_inputs)
-	app = create_decision_app(served, ab, logs, args.default)
+	app = create_decision_app(served, ab, logs, args.default, allowed_hosts(args.host, args.allow_host))
 	host = "localhost" if args.host in ("127.0.0.1", "0.0.0.0") else args.host
 	print(f"Decisions API at http://{host}:{args.port}/v1/decisions serving " + ", ".join([*by_name, *(r.name for r in ab)]), flush=True)
 	for name, log in logs.items():
@@ -298,6 +305,7 @@ def main(argv=None):
 
 	ui = sub.add_parser("ui", help="Start the web UI (default)")
 	ui.add_argument("--host", default="127.0.0.1")
+	ui.add_argument("--allow-host", action="append", default=[], metavar="NAME", help=ALLOW_HOST_HELP)
 	ui.add_argument("--port", type=int, default=7870)
 	ui.add_argument("--no-browser", action="store_true")
 	ui.set_defaults(func=cmd_ui)
@@ -361,6 +369,7 @@ def main(argv=None):
 	serve.add_argument("--no-log", action="store_true", help="Don't log decisions")
 	serve.add_argument("--no-log-inputs", action="store_true", help="Log decisions without their input text")
 	serve.add_argument("--host", default="127.0.0.1")
+	serve.add_argument("--allow-host", action="append", default=[], metavar="NAME", help=ALLOW_HOST_HELP)
 	serve.add_argument("--port", type=int, default=7871)
 	serve.set_defaults(func=cmd_serve)
 

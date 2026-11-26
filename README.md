@@ -18,8 +18,8 @@ machine except model downloads from Hugging Face.
 | Install | `setup.cmd` | `./setup.sh` |
 | Run | `start.cmd` | `./start.sh` |
 
-Setup creates `.venv`, installs PyTorch and torchvision (the CUDA build when `nvidia-smi` is
-found, otherwise the CPU build) and the training libraries. The UI opens at <http://localhost:7870>. Projects are
+Setup creates `.venv`, installs PyTorch and torchvision (when `nvidia-smi` is found, the newest
+CUDA build the GPU and driver can run, otherwise the CPU build) and the training libraries. The UI opens at <http://localhost:7870>. Projects are
 stored in `~/Llmzempic` (`%USERPROFILE%\Llmzempic` on Windows); change it with `--workspace` or
 the `LLMZEMPIC_HOME` environment variable.
 
@@ -270,13 +270,18 @@ llmzempic doctor                  # detected GPU, memory and libraries
 
 ## Notes
 
-- Gated models (Llama, Gemma) need their license accepted on Hugging Face and a token in Settings.
+- Gated models (Llama, Gemma 3) need their license accepted on Hugging Face and a token in Settings.
 - GGUF conversion downloads llama.cpp's Python converter on first export (into
-	`<workspace>/tools`), or uses the llama.cpp folder set in Settings. Q4_K_M/Q5_K_M need
+	`<workspace>/tools`, checked for a newer release once a week, since new model architectures need a
+	new converter), or uses the llama.cpp folder set in Settings. Q4_K_M/Q5_K_M need
 	`llama-quantize` (from a llama.cpp release) on PATH; without it Llmzempic exports F16 and
 	Ollama quantizes on import.
 - Merging for export happens on the CPU in 16-bit and needs about 2 GB of RAM per billion
 	parameters.
+- The UI and `llmzempic serve` listen on localhost by default and then only answer requests addressed
+	to `localhost`, `127.0.0.1` or `[::1]`, so a web page can't reach them through a domain of its own
+	(DNS rebinding). Behind a reverse proxy or tunnel that forwards its own name, add it with
+	`--allow-host <name>` (repeatable); with `--host 0.0.0.0` (other machines) any name works.
 
 ## Development
 

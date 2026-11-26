@@ -25,6 +25,14 @@
 			"notes": "Fast classifier with solid JSON habits. Good for PHP web back ends on CPU."
 		},
 		{
+			"id": "Qwen/Qwen3.5-0.8B",
+			"name": "Qwen3.5 0.8B",
+			"params_b": 0.87,
+			"tier": "Fast",
+			"license": "Apache-2.0",
+			"notes": "Newest small Qwen (2026), fast on CPU after export. On Linux with an NVIDIA GPU, pip install flash-linear-attention to train it faster."
+		},
+		{
 			"id": "google/gemma-3-1b-it",
 			"name": "Gemma 3 1B",
 			"params_b": 1.0,
@@ -58,6 +66,14 @@
 			"tier": "Balanced",
 			"license": "Apache-2.0",
 			"notes": "Fully open alternative in the same size class."
+		},
+		{
+			"id": "Qwen/Qwen3.5-2B",
+			"name": "Qwen3.5 2B",
+			"params_b": 2.27,
+			"tier": "Balanced",
+			"license": "Apache-2.0",
+			"notes": "Newest small Qwen (2026) with a permissive license. On Linux with an NVIDIA GPU, pip install flash-linear-attention to train it faster."
 		},
 		{
 			"id": "meta-llama/Llama-3.2-3B-Instruct",

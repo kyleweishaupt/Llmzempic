@@ -18,6 +18,7 @@ import time
 from collections import OrderedDict
 
 from . import decisions
+from .local_hosts import host_allowed
 from .decision_monitor import monitor_stats
 
 DEFAULT_PORT = 7871
@@ -96,9 +97,10 @@ class Router:
 		raise decisions.DecisionError(f'Unknown model "{name}". Served: {", ".join([*self.models, *self.routes])}.')
 
 
-def create_decision_app(served, routes=(), logs=None, default=None):
+def create_decision_app(served, routes=(), logs=None, default=None, allowed_hosts=None):
 	"""served: models (DecisionModel or Ensemble, or one of them); routes: A/B Routes; logs: {model name:
-	DecisionLog} for the models whose decisions are logged."""
+	DecisionLog} for the models whose decisions are logged; allowed_hosts: Host names to answer
+	(local_hosts.allowed_hosts of the bind address), None for any."""
 	from fastapi import Body, FastAPI
 	from fastapi.exceptions import RequestValidationError
 	from fastapi.responses import JSONResponse
@@ -116,6 +118,13 @@ def create_decision_app(served, routes=(), logs=None, default=None):
 	@app.exception_handler(RequestValidationError)
 	async def invalid_body(request, exc):
 		return error(400, "The request body must be a JSON object.")
+
+	@app.middleware("http")
+	async def local_names_only(request, call_next):
+		# Refuses web pages that reach a local-only server through their own domain (DNS rebinding).
+		if not host_allowed(request.headers.get("host"), allowed_hosts):
+			return error(403, "Unknown host name; call this server at localhost or 127.0.0.1, or start it with --allow-host <name>.")
+		return await call_next(request)
 
 	@app.get("/health")
 	def health():

@@ -16,6 +16,8 @@ set "DEFAULT_INDEX=https://download.pytorch.org/whl/cpu"
 where nvidia-smi >nul 2>nul && (
 	set "EXTRAS=train,cuda"
 	set "DEFAULT_INDEX=https://download.pytorch.org/whl/cu128"
+	rem The newest CUDA build this GPU and driver can run.
+	for /f "delims=" %%i in ('%VPY% tools\torch_index.py') do set "DEFAULT_INDEX=%%i"
 )
 if not defined TORCH_INDEX_URL set "TORCH_INDEX_URL=%DEFAULT_INDEX%"
 echo Installing PyTorch from %TORCH_INDEX_URL%

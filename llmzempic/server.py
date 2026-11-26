@@ -24,6 +24,7 @@ from .fileio import read_json, tail_text
 from .assist_api import assist_router
 from .image_api import image_router
 from .jobs import JobBusy, JobManager, job_paths, mark_interrupted
+from .local_hosts import host_allowed
 from .datasets import run_resolver
 from .metrics import label_breakdown
 from .ref_metrics import ref_scores
@@ -77,7 +78,8 @@ def cross_site(request):
 	return origin is not None and urlsplit(origin).netloc != request.headers.get("host")
 
 
-def create_app(workspace=None, jobs=None, hw_cache=None):
+def create_app(workspace=None, jobs=None, hw_cache=None, allowed_hosts=None):
+	"""allowed_hosts: Host names to answer (local_hosts.allowed_hosts of the bind address); None answers any."""
 	ws = workspace or Workspace()
 	jobs = jobs or JobManager()
 	hw_cache = hw_cache or HardwareCache()
@@ -101,6 +103,10 @@ def create_app(workspace=None, jobs=None, hw_cache=None):
 
 	@app.middleware("http")
 	async def same_site_only(request, call_next):
+		# A page that pointed its own domain at 127.0.0.1 (DNS rebinding) looks same-origin; only its Host
+		# header gives it away, so a local-only server answers loopback names only, reads included.
+		if not host_allowed(request.headers.get("host"), allowed_hosts):
+			return JSONResponse({"detail": "Unknown host name; open Llmzempic at http://localhost, or start it with --allow-host <name>."}, status_code=403)
 		# There is no login, and a page on another site can send "simple" cross-origin POSTs (raw
 		# uploads included) to localhost. Only this app's own pages may change anything.
 		if request.method not in ("GET", "HEAD", "OPTIONS") and cross_site(request):

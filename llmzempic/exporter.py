@@ -33,6 +33,7 @@ from .refs import export_contract, referenced_ids
 from .snippets import all_snippets, llama_server_request, pascal, snake
 
 LLAMA_CPP_REPO = "ggml-org/llama.cpp"
+LLAMA_CPP_CHECK_DAYS = 7
 OLLAMA_QUANT = {"q4_k_m": "q4_K_M", "q5_k_m": "q5_K_M"}
 # llama.cpp may resize images differently than training did; leave generous room per image.
 IMAGE_CONTEXT_TOKENS = 1024
@@ -135,23 +136,62 @@ llama-server next to it and calling it over localhost is often the simplest reli
 {data_set_notes(refs) if refs else ""}"""
 
 
+def latest_llama_cpp_tag(headers):
+	request = urllib.request.Request(f"https://api.github.com/repos/{LLAMA_CPP_REPO}/releases/latest", headers=headers)
+	with urllib.request.urlopen(request, timeout=30) as response:
+		return json.load(response)["tag_name"]
+
+
 def ensure_llama_cpp(opts):
-	"""Locate llama.cpp's converter, downloading the latest release's Python tools if needed."""
-	candidates = [opts.get("llama_cpp_dir"), os.environ.get("LLAMA_CPP_DIR"), Path(opts["tools_dir"]) / "llama.cpp"]
-	for candidate in candidates:
+	"""Locate llama.cpp's converter, downloading the latest release's Python tools if needed. The downloaded
+	copy (<tools>/llama.cpp with a VERSION file) is checked for a newer release every few days: a converter
+	only knows the model architectures released before it."""
+	for candidate in (opts.get("llama_cpp_dir"), os.environ.get("LLAMA_CPP_DIR")):
 		if candidate and (Path(candidate) / "convert_hf_to_gguf.py").exists():
 			return Path(candidate)
 	dest = Path(opts["tools_dir"]) / "llama.cpp"
+	version_file = dest / "VERSION"
+	have = (dest / "convert_hf_to_gguf.py").exists()
+	# A copy without VERSION was put there by hand: use it as it is.
+	if have and (not version_file.exists() or time.time() - version_file.stat().st_mtime < LLAMA_CPP_CHECK_DAYS * 86400):
+		return dest
 	headers = {"User-Agent": "llmzempic", "Accept": "application/vnd.github+json"}
-	request = urllib.request.Request(f"https://api.github.com/repos/{LLAMA_CPP_REPO}/releases/latest", headers=headers)
-	with urllib.request.urlopen(request, timeout=30) as response:
-		tag = json.load(response)["tag_name"]
-	log(f"Downloading llama.cpp {tag} conversion tools (one time)")
+	try:
+		tag = latest_llama_cpp_tag(headers)
+	except Exception as e:
+		if not have:
+			raise
+		log(f"Couldn't check for a newer llama.cpp ({e}); using {version_file.read_text(encoding='utf-8').strip()}.")
+		return dest
+	if not have:
+		log(f"Downloading llama.cpp {tag} conversion tools (one time)")
+		return download_llama_cpp(dest, tag, headers)
+	current = version_file.read_text(encoding="utf-8").strip()
+	if current == tag:
+		version_file.touch()  # checked: up to date
+		return dest
+	log(f"Updating llama.cpp conversion tools from {current} to {tag}")
+	try:
+		return download_llama_cpp(dest, tag, headers)
+	except Exception as e:
+		log(f"Couldn't update llama.cpp ({e}); using {current}.")
+		return dest
+
+
+def download_llama_cpp(dest, tag, headers):
+	"""The release's Python files (the converter and its gguf-py) in dest, replacing what was there."""
 	dest.parent.mkdir(parents=True, exist_ok=True)
 	archive = dest.parent / f"llama.cpp-{tag}.zip"
 	request = urllib.request.Request(f"https://github.com/{LLAMA_CPP_REPO}/archive/refs/tags/{tag}.zip", headers=headers)
-	with urllib.request.urlopen(request, timeout=300) as response, open(archive, "wb") as f:
-		shutil.copyfileobj(response, f)
+	try:
+		with urllib.request.urlopen(request, timeout=300) as response, open(archive, "wb") as f:
+			shutil.copyfileobj(response, f)
+		return unpack_llama_cpp(archive, dest, tag)
+	finally:
+		archive.unlink(missing_ok=True)
+
+
+def unpack_llama_cpp(archive, dest, tag):
 	staging = dest.parent / f"llama.cpp-{tag}.partial"
 	shutil.rmtree(staging, ignore_errors=True)
 	with zipfile.ZipFile(archive) as z:
@@ -166,9 +206,12 @@ def ensure_llama_cpp(opts):
 				with z.open(member) as src, open(target, "wb") as out:
 					shutil.copyfileobj(src, out)
 	(staging / "VERSION").write_text(tag, encoding="utf-8")
-	shutil.rmtree(dest, ignore_errors=True)
+	# The replaced release stays as llama.cpp.previous, for exports the new one fails on.
+	previous = dest.with_name(dest.name + ".previous")
+	shutil.rmtree(previous, ignore_errors=True)
+	if dest.exists():
+		dest.rename(previous)
 	staging.rename(dest)
-	archive.unlink()
 	return dest
 
 
@@ -221,6 +264,22 @@ def convert_gguf(llama_dir, merged_dir, out_path, outtype, mmproj=False):
 	env = {k: v for k, v in os.environ.items() if k != "NO_LOCAL_GGUF"}
 	env["TQDM_DISABLE"] = "1"  # the writer's progress bar fills export.log with carriage returns
 	subprocess.run(cmd, check=True, env=env)
+
+
+def convert_gguf_or_previous(llama_dir, tools_dir, merged_dir, out_path, outtype, mmproj=False):
+	"""convert_gguf, retried with the release a converter update replaced when the downloaded one fails, so an
+	update can't break exports that worked. Returns the llama.cpp folder that converted."""
+	try:
+		convert_gguf(llama_dir, merged_dir, out_path, outtype, mmproj)
+		return llama_dir
+	except subprocess.CalledProcessError:
+		previous = Path(tools_dir) / "llama.cpp.previous"
+		if Path(llama_dir) != Path(tools_dir) / "llama.cpp" or not (previous / "convert_hf_to_gguf.py").exists():
+			raise
+		version = (previous / "VERSION").read_text(encoding="utf-8").strip() if (previous / "VERSION").exists() else "?"
+		log(f"Conversion failed; retrying with the previous llama.cpp ({version})")
+		convert_gguf(previous, merged_dir, out_path, outtype, mmproj)
+		return previous
 
 
 def write_grammar(llama_dir, export_dir):
@@ -489,12 +548,12 @@ def run_export(run_dir, status):
 		direct = gguf_type if gguf_type in ("q8_0", "f16", "bf16") else "f16"
 		gguf_file = f"{file_safe(name)}-{direct}.gguf"
 		status.update(stage=f"Converting to GGUF ({direct})")
-		convert_gguf(llama_dir, merged_dir, export_dir / gguf_file, direct)
+		llama_dir = convert_gguf_or_previous(llama_dir, opts["tools_dir"], merged_dir, export_dir / gguf_file, direct)
 		if is_image:
 			# The image encoder stays f16: it's small, and quantizing it costs accuracy.
 			mmproj_file = f"mmproj-{file_safe(name)}-f16.gguf"
 			status.update(stage="Converting the image encoder (mmproj)")
-			convert_gguf(llama_dir, merged_dir, export_dir / mmproj_file, "f16", mmproj=True)
+			llama_dir = convert_gguf_or_previous(llama_dir, opts["tools_dir"], merged_dir, export_dir / mmproj_file, "f16", mmproj=True)
 		if direct != gguf_type:
 			quantize = find_quantize(llama_dir)
 			if quantize:

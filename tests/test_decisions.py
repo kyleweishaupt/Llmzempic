@@ -424,6 +424,10 @@ def test_mcp_server_exposes_a_decide_tool():
 	served = fake_model("triage")
 	init = handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}, served)
 	assert init["result"]["protocolVersion"] == "2025-03-26" and "tools" in init["result"]["capabilities"]
+	# A version the server doesn't speak gets its newest one; the client decides whether to go on.
+	newer = handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2099-01-01"}}, served)
+	assert newer["result"]["protocolVersion"] == "2025-11-25"
+	assert handle({"jsonrpc": "2.0", "id": 1, "method": "server/discover"}, served)["error"]["code"] == -32601
 	assert handle({"jsonrpc": "2.0", "method": "notifications/initialized"}, served) is None
 	tool = handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, served)["result"]["tools"][0]
 	assert tool["name"] == "decide" and "intent (choice: billing" in tool["description"] and tool["inputSchema"]["required"] == ["input"]

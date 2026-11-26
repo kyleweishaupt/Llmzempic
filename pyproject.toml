@@ -17,19 +17,21 @@ dependencies = [
 
 [project.optional-dependencies]
 # Install PyTorch and torchvision first, from the same index (CUDA build on NVIDIA machines),
-# then `pip install -e .[train]`.
+# then `pip install -e .[train]`. Floors: transformers 5.2 added Qwen3.5 (catalog.json), current transformers
+# needs torch 2.6, and peft 0.14 added LoraConfig(exclude_modules=), which keeps LoRA off the vision encoder.
 train = [
-	"torch>=2.3",
+	"torch>=2.6",
 	"torchvision",
 	"pillow>=10",
-	"transformers>=4.45",
-	"peft>=0.12",
+	"transformers>=5.2",
+	"peft>=0.14",
 	"accelerate>=0.34",
 	"safetensors>=0.4",
 	"sentencepiece>=0.2",
 	"protobuf>=4",
 	"gguf>=0.10",
 	"numpy",
+	"packaging",
 ]
 # 4-bit QLoRA on NVIDIA GPUs.
 cuda = ["bitsandbytes>=0.43"]

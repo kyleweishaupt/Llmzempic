@@ -8,7 +8,10 @@ import sys
 
 from . import __version__, decisions
 
-PROTOCOL = "2025-06-18"
+# Versions this server speaks, newest first. Clients of the stateless 2026-07-28 protocol probe with
+# server/discover, get "method not found" and fall back to initialize.
+PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+PROTOCOL = PROTOCOLS[0]
 
 
 def tool_definition(served):
@@ -68,7 +71,8 @@ def handle(message, served):
 	params = message.get("params") or {}
 	if method == "initialize":
 		return result(message_id, {
-			"protocolVersion": params.get("protocolVersion") or PROTOCOL,
+			# The client's version when this server speaks it, otherwise the newest one it does.
+			"protocolVersion": params.get("protocolVersion") if params.get("protocolVersion") in PROTOCOLS else PROTOCOL,
 			"capabilities": {"tools": {"listChanged": False}},
 			"serverInfo": {"name": "llmzempic", "title": f"Llmzempic decisions: {served.name}", "version": __version__},
 		})
