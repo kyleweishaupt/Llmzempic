@@ -146,9 +146,9 @@
 .tag-picks .icon { width: 13px; height: 13px; }
 
 .labels-only .of-fields { gap: var(--sp-2); }
-.labels-only .of-field { flex: 1 1 100%; flex-direction: row; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.labels-only .of-field { flex: 1 1 100%; flex-flow: row wrap; align-items: center; justify-content: space-between; gap: var(--sp-1) var(--sp-2); }
 .labels-only .of-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.labels-only .seg { flex-wrap: nowrap; }
+.labels-only .seg button { flex: 1 1 auto; justify-content: center; overflow-wrap: anywhere; }
 .labels-only .of-control > select { min-width: 0; max-width: 150px; min-height: 30px; padding-top: 4px; padding-bottom: 4px; }
 
 /* ---------- image gallery ---------- */
@@ -174,7 +174,8 @@
 .gcard.bad { border-color: var(--bad-line); }
 .gcard.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
 
-.gthumb { position: relative; aspect-ratio: 4 / 3; background: var(--surface-3); }
+/* overflow keeps tall photos from stretching the 4:3 box (and their row) past its ratio. */
+.gthumb { position: relative; aspect-ratio: 4 / 3; overflow: hidden; background: var(--surface-3); }
 
 .gthumb-open {
 	display: grid;
@@ -369,15 +370,24 @@ dialog.review:not([open]) { display: none; }
 .intake-text > summary { color: var(--text-2); font-weight: 600; cursor: pointer; }
 .intake-text textarea { margin-top: var(--sp-2); min-height: 60px; }
 .intake-progress { display: flex; flex-direction: column; gap: var(--sp-2); }
+dialog.intake { width: min(1480px, calc(100vw - 32px)); }
+.intake .dialog-head p { max-width: 90ch; }
 .intake .dialog-foot { position: sticky; bottom: 0; z-index: 1; }
-.intake-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--sp-3); }
+.intake-grid { --icard: 230px; grid-template-columns: repeat(auto-fill, minmax(min(var(--icard), 100%), 1fr)); gap: var(--sp-3); }
+.intake-grid.size-s { --icard: 160px; }
+.intake-grid.size-l { --icard: 340px; }
+/* The whole photo, letterboxed, so nothing that decides its answer is cropped away. */
+.intake-grid .gthumb img { object-fit: contain; }
+.intake-grid .gthumb-open:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; box-shadow: none; }
+dialog.intake-preview { width: min(1680px, calc(100vw - 32px)); height: calc(100vh - 48px); }
+dialog.intake-preview:focus { outline: none; }
+.intake-preview-name { flex: none; }
 .intake-grid .gcard:hover { box-shadow: none; }
 .intake-grid .gcard.own { border-color: var(--accent-line); }
 .intake-grid .gcard.bad { border-color: var(--bad-line); }
 .intake-grid .gbody { gap: var(--sp-1); padding: var(--sp-2); }
 .intake-grid .labels-only .of-field { flex-direction: column; align-items: stretch; gap: 2px; }
 .intake-grid .labels-only .seg { width: 100%; }
-.intake-grid .labels-only .seg button { flex: 1; justify-content: center; }
 .icard-name { display: flex; align-items: center; gap: var(--sp-1); min-height: 28px; }
 .icard-reset { flex: none; }
 
@@ -390,6 +400,7 @@ dialog.review:not([open]) { display: none; }
 
 @media (max-width: 560px) {
 	.gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
+	.intake-grid.size-l { grid-template-columns: minmax(0, 1fr); }
 	.labels-only .of-field { flex-direction: column; align-items: stretch; }
 	.labels-only .seg { width: 100%; }
 	.labels-only .seg button { flex: 1; justify-content: center; }

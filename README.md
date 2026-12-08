@@ -49,7 +49,9 @@ then `pip install -e .[train,cuda]`.
 
 	Image projects: drop, paste or choose a batch of images and give the whole batch its answer, then
 	pick a different answer on any image in the batch that needs one (set the batch to "no", then click
-	"yes" on the hot dogs). Or give each file its answer with a spreadsheet: **Answers from a
+	"yes" on the hot dogs). Thumbnails come in small, medium or large, and clicking one opens it full
+	size beside its answer, where `1`-`9` set the first yes/no or option field and move on and
+	`←`/`→` browse. Or give each file its answer with a spreadsheet: **Answers from a
 	spreadsheet…** in the same dialog (or drop the sheet along with the images, or choose both with
 	**Add images with a spreadsheet of answers…** under Import / export) reads a CSV, TSV or
 	.xlsx file with an `image` (or `file`, `filename`) column and one column per answer field, such as

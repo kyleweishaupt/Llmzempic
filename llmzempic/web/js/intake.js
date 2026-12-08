@@ -2,11 +2,11 @@ import { uploadFile, uploadImage } from "./api.js";
 import { answered, matchRows, sheetAnswer } from "./answer-sheet.js";
 import { $, button, callout, h, icon, mount, seg } from "./dom.js";
 import { toast } from "./feedback.js";
-import { plural } from "./format.js";
+import { labelText, plural } from "./format.js";
 import { jsonBlock } from "./json-view.js";
 import { outputForm } from "./output-form.js";
 import { addExamples } from "./example-ops.js";
-import { blankOutput, labelFields } from "./schema-model.js";
+import { blankOutput, labelFields, labelValues } from "./schema-model.js";
 import { S, isImageProject, schemaTree } from "./state.js";
 
 const MAX_SIDE = 1280;
@@ -14,7 +14,19 @@ const KEEP_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const PARALLEL = 3;
 const PAGE = 60;
 const SHEET_TYPES = ".csv,.tsv,.xlsx";
+const SIZE_KEY = "llmz-intake-size";
+const SIZES = [["s", "Small"], ["m", "Medium"], ["l", "Large"]];
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const typing = (el) => el && (el.matches("textarea, select") || (el.matches("input") && !["checkbox", "radio"].includes(el.type)));
+
+function savedSize() {
+	try {
+		const size = localStorage.getItem(SIZE_KEY);
+		return SIZES.some(([key]) => key === size) ? size : "m";
+	} catch {
+		return "m";
+	}
+}
 
 // Orient (EXIF) and shrink big photos in the browser: uploads stay small and training sees what
 // the user sees. Images that are already small and web-friendly are sent untouched.
@@ -90,6 +102,7 @@ export function openIntake(list) {
 	let filter = "all";
 	let listed = []; // the images the filter showed when the grid was drawn
 	let shown = 0;
+	let size = savedSize();
 
 	const dlg = h("dialog", { class: "wide intake" });
 	const urls = new Map();
@@ -105,8 +118,9 @@ export function openIntake(list) {
 	const progressSlot = h("div", { class: "intake-progress", hidden: true });
 	const sheetSlot = h("div", {});
 	const filterSlot = h("div", {});
+	const sizeSlot = h("div", {});
 	const status = h("span", { class: "muted small grow", role: "status" });
-	const grid = h("div", { class: "gallery intake-grid" });
+	const grid = h("div", { class: `gallery intake-grid size-${size}` });
 	const moreSlot = h("div", {});
 	const cards = new Map(); // file index → card, for the cards on screen
 	const addBtn = button(`Add ${plural(files.length, "example")}`, { kind: "primary", icon: "plus" });
@@ -138,7 +152,9 @@ export function openIntake(list) {
 
 	function card(i) {
 		const el = h("article", { class: "gcard" },
-			h("div", { class: "gthumb" }, h("img", { src: urlOf(i), alt: files[i].name, loading: "lazy", decoding: "async" })),
+			h("div", { class: "gthumb" },
+				h("button", { type: "button", class: "gthumb-open", title: "Enlarge", onclick: () => preview(i) },
+					h("img", { src: urlOf(i), alt: files[i].name, loading: "lazy", decoding: "async" }))),
 			h("div", { class: "gbody" },
 				h("div", { class: "icard-name" },
 					h("span", { class: "faint small ellipsis grow", title: files[i].name }, files[i].name),
@@ -172,6 +188,108 @@ export function openIntake(list) {
 		shown = 0;
 		mount(grid);
 		showMore();
+	}
+
+	// Thumbnail size, kept for the next time images are added.
+	function drawSize() {
+		mount(sizeSlot, seg(SIZES, size, (v) => {
+			size = v;
+			try { localStorage.setItem(SIZE_KEY, v); } catch { /* storage blocked: just this time */ }
+			grid.className = `gallery intake-grid size-${size}`;
+			drawSize();
+		}, { label: "Preview size" }));
+	}
+
+	// The whole image, big, beside its answer. ←/→ step through the images the grid lists, and
+	// number keys pick the first label and move on, as in the examples' review view.
+	function preview(start) {
+		let pos = Math.max(0, listed.indexOf(start));
+		const touched = new Set(); // images whose answer changed here, redrawn on close
+		const quick = labels[0] || null;
+		const values = quick ? labelValues(quick).slice(0, 9) : [];
+		const view = h("dialog", { class: "review intake-preview", "aria-label": "Image preview", tabindex: -1 });
+		const answerHead = h("div", { class: "spread" });
+		const keepFocus = () => { if (view.open && !view.contains(document.activeElement)) view.focus(); };
+		const go = (delta) => {
+			const next = Math.min(listed.length - 1, Math.max(0, pos + delta));
+			if (next !== pos) { pos = next; render(); }
+		};
+
+		function drawHead(i) {
+			mount(answerHead,
+				h("span", { class: "field-label" }, "Answer", h("span", { class: "faint" }, own[i] == null ? "same as all images" : "this image's own")),
+				own[i] == null ? null : button("Use the answer for all images", { kind: "ghost", size: "sm",
+					onclick: () => { own[i] = null; touched.add(i); sync(); render(); } }));
+		}
+
+		function pick(v) {
+			const i = listed[pos];
+			const value = own[i] ?? structuredClone(shared);
+			if (!isObj(value)) return;
+			value[quick.name] = v;
+			own[i] = value;
+			touched.add(i);
+			sync();
+			if (pos < listed.length - 1) go(1);
+			else render();
+		}
+
+		function render() {
+			const i = listed[pos];
+			const value = own[i] ?? structuredClone(shared);
+			drawHead(i);
+			mount(view,
+				h("div", { class: "review-media" },
+					h("img", { src: urlOf(i), alt: files[i].name }),
+					h("button", { type: "button", class: "review-nav prev", "aria-label": "Previous image", disabled: pos === 0, onclick: () => go(-1) }, icon("chevron-left")),
+					h("button", { type: "button", class: "review-nav next", "aria-label": "Next image", disabled: pos >= listed.length - 1, onclick: () => go(1) }, icon("chevron-right")),
+				),
+				h("div", { class: "review-side" },
+					h("div", { class: "spread" },
+						h("span", { class: "muted num" }, `${(pos + 1).toLocaleString()} of ${listed.length.toLocaleString()}`),
+						button(null, { icon: "x", kind: "ghost", title: "Close", onclick: () => view.close() }),
+					),
+					h("p", { class: "intake-preview-name ellipsis", title: files[i].name }, files[i].name),
+					h("div", { class: "field" }, answerHead,
+						parsed.ok && isObj(value)
+							? outputForm(parsed.root, value, () => { own[i] = value; touched.add(i); drawHead(i); sync(); queueMicrotask(keepFocus); }, { keyPrefix: `intake-view-${i}` })
+							: own[i] == null ? h("p", { class: "faint" }, "Set it after adding the images.") : jsonBlock(own[i])),
+					texts[i] ? h("p", { class: "muted small" }, texts[i]) : null,
+					h("div", { class: "grow" }),
+					h("dl", { class: "review-keys small" },
+						values.length ? [
+							h("dt", {}, values.map((v, n) => h("kbd", { title: labelText(v) }, String(n + 1)))),
+							h("dd", {}, `${values.map(labelText).join(" / ")}, then next`),
+						] : null,
+						h("dt", {}, h("kbd", {}, "←"), h("kbd", {}, "→")), h("dd", {}, "Previous / next"),
+						h("dt", {}, h("kbd", {}, "Esc")), h("dd", {}, "Back to all images"),
+					),
+				),
+			);
+			keepFocus();
+		}
+
+		// On the document, not the dialog: redrawing drops focus from a clicked button to <body>.
+		const onKey = (e) => {
+			if (typing(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
+			const v = /^[1-9]$/.test(e.key) ? values[Number(e.key) - 1] : undefined;
+			if (e.key === "ArrowLeft") { e.preventDefault(); go(-1); }
+			else if (e.key === "ArrowRight") { e.preventDefault(); go(1); }
+			else if (v !== undefined) { e.preventDefault(); pick(v); }
+		};
+		document.addEventListener("keydown", onKey);
+		view.addEventListener("close", () => {
+			document.removeEventListener("keydown", onKey);
+			view.remove();
+			for (const i of touched) redrawAnswer(i);
+			sync();
+			const el = cards.get(listed[pos]);
+			if (el) el.scrollIntoView({ block: "nearest" });
+		});
+		render();
+		document.body.append(view);
+		view.showModal();
+		view.focus();
 	}
 
 	function sync() {
@@ -250,7 +368,9 @@ export function openIntake(list) {
 		sheetSlot,
 		h("details", { class: "intake-text" }, h("summary", {}, "Same text for every image (optional)"), textArea),
 		h("div", { class: "stack" },
-			h("div", { class: "spread" }, h("span", { class: "field-label" }, parsed.ok ? "Images · pick a different answer on any that need one" : "Images"), filterSlot),
+			h("div", { class: "spread" },
+				h("span", { class: "field-label" }, parsed.ok ? "Images · pick a different answer on any that need one, or open one to see it larger" : "Images"),
+				h("div", { class: "row" }, filterSlot, sizeSlot)),
 			grid,
 			moreSlot,
 		),
@@ -333,6 +453,7 @@ export function openIntake(list) {
 	);
 	dlg.addEventListener("cancel", (e) => { e.preventDefault(); cancelBtn.click(); });
 	renderGrid();
+	drawSize();
 	sync();
 	document.body.append(dlg);
 	dlg.showModal();
