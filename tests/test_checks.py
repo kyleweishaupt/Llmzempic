@@ -222,3 +222,57 @@ def test_a_fresh_edit_is_not_overwritten_by_an_older_batch(ws, monkeypatch):
 	release.set()
 	checker.wait(project.id)
 	assert project.examples().get("e0")["errors"] == []
+
+
+SCORED = {
+	"type": "object",
+	"properties": {
+		"sentiment": {"type": "string", "enum": ["positive", "neutral", "negative"]},
+		"score": {"type": "integer", "minimum": 0, "maximum": 100},
+	},
+	"required": ["sentiment", "score"],
+	"additionalProperties": False,
+}
+SCORED_EXAMPLES = [
+	{"id": "labeled", "input": "a", "output": {"sentiment": "positive"}},
+	{"id": "unlabeled", "input": "b", "output": {"score": 50}},
+	{"id": "bad-score", "input": "c", "output": {"sentiment": "neutral", "score": 400}},
+	{"id": "full", "input": "d", "output": {"sentiment": "negative", "score": 7}},
+]
+
+
+def checked(ws, project):
+	checker = Checker()
+	checker.ensure(project, ws.library)
+	checker.wait(project.id)
+	return {e["id"]: project.examples().get(e["id"])["errors"] for e in SCORED_EXAMPLES}
+
+
+def test_decision_examples_need_only_their_questions(ws):
+	# A decision model learns its option lists and yes/no fields only: a score nobody labels isn't
+	# asked of examples (the Task tab reports the field once), though a score that is there is checked.
+	project = project_with(ws, SCORED, SCORED_EXAMPLES)
+	assert checked(ws, project) == {"labeled": ["Missing score"], "unlabeled": ["Missing sentiment"],
+		"bad-score": ["score: 400 is greater than the maximum of 100"], "full": []}
+	project.save_config({"answer_mode": "decisions"})
+	assert checked(ws, project) == {"labeled": [], "unlabeled": ["Missing sentiment"],
+		"bad-score": ["score: 400 is greater than the maximum of 100"], "full": []}
+	assert project.examples().problem_count() == 2
+	project.save_config({"answer_mode": "json"})
+	assert checked(ws, project)["labeled"] == ["Missing score"]
+
+
+def test_checks_key_follows_the_schema_examples_are_held_to(ws):
+	json_mode = {"schema": SCORED}
+	decisions_mode = {"schema": SCORED, "answer_mode": "decisions"}
+	assert checks.example_schema(json_mode) is SCORED
+	assert checks.example_schema(decisions_mode)["required"] == ["sentiment"]
+	assert checks.example_schema(decisions_mode)["properties"] == SCORED["properties"]
+	assert checks_key(decisions_mode, {}) != checks_key(json_mode, {})
+	# Nothing to drop: the key stays what it was, so these projects aren't checked again.
+	labels = template("sentiment")["properties"]["sentiment"]
+	only_questions = {"type": "object", "properties": {"sentiment": labels}, "required": ["sentiment"]}
+	assert checks.example_schema({"schema": only_questions, "answer_mode": "decisions"}) is only_questions
+	assert checks_key({"schema": only_questions, "answer_mode": "decisions"}, {}) == checks_key({"schema": only_questions}, {})
+	for broken in ({"type": "object"}, {"type": "object", "properties": {}, "required": "x"}, None):
+		assert checks.example_schema({"schema": broken, "answer_mode": "decisions"}) is broken

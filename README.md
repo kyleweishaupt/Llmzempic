@@ -94,6 +94,10 @@ output field becomes a question, phrased by the field's description:
 	its score is the expected level, for example 2.7 on a 1-4 scale);
 - a yes/no field is a **predicate**: the probability that it's true.
 
+Examples only need answers to the questions. A number field such as a 0-100 score can't be a question,
+and isn't needed: every answer comes back with its confidence. The Task tab asks you to remove it before
+training, and examples without one aren't flagged.
+
 Each question is asked on its own: the prompt numbers the options and the model answers with one number,
 written exactly where the chat template puts the assistant's answer. The probability of every option is
 read from the logits, so nothing is generated and a decision costs input tokens only. Numbers scale to

@@ -7,6 +7,7 @@ import threading
 import traceback
 
 from .dataset import label_fields, value_key
+from .decisions import is_decision_spec, is_question_kind
 from .example_store import LIVE, SCAN_LIVE, _json_path
 from .images import image_path
 from .refs import ref_fields, ref_values, referenced_ids
@@ -17,10 +18,22 @@ TOP_VALUES = 10
 CHARS_PER_TOKEN = 3.5
 
 
+def example_schema(config):
+	"""The schema examples are checked against. A decision model learns only its option lists and yes/no
+	fields, so other fields (a score the model doesn't answer, say) aren't required of examples; values
+	they do have are still checked. The Task tab reports such fields once, as schema problems."""
+	schema = config.get("schema")
+	required = schema.get("required") if isinstance(schema, dict) else None
+	if not is_decision_spec(config) or not isinstance(required, list) or not isinstance(schema.get("properties"), dict):
+		return schema
+	kept = [name for name in required if is_question_kind(schema["properties"].get(name))]
+	return schema if len(kept) == len(required) else {**schema, "required": kept}
+
+
 def checks_key(config, hashes):
 	"""Changes whenever what makes an example valid changes: input kind, schema, data set versions."""
 	material = json.dumps(
-		[config.get("input_kind", "text"), config.get("schema"), sorted(f"{k}:{v}" for k, v in hashes.items())],
+		[config.get("input_kind", "text"), example_schema(config), sorted(f"{k}:{v}" for k, v in hashes.items())],
 		sort_keys=True, ensure_ascii=False,
 	)
 	return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
@@ -79,10 +92,10 @@ class Checker:
 
 	@staticmethod
 	def _run(project, config, resolver, state):
-		store, key = state["store"], state["key"]
+		store, key, schema = state["store"], state["key"], example_schema(config)
 		try:
 			for batch in store.iter_unchecked(key, BATCH):
-				pairs = [(row["id"], example_errors(row, config["schema"], config.get("input_kind", "text"), project.images_dir, resolver)) for row in batch]
+				pairs = [(row["id"], example_errors(row, schema, config.get("input_kind", "text"), project.images_dir, resolver)) for row in batch]
 				with state["write"]:
 					if state["stop"]:
 						return
@@ -108,11 +121,11 @@ class Checker:
 	def check_now(self, project, library, ids):
 		"""Check a few examples synchronously (single edits). Returns {id: errors}."""
 		config, resolver, key = self._context(project, library)
-		store = project.examples()
+		store, schema = project.examples(), example_schema(config)
 		results = {}
 		for example_id in ids:
 			row = store.get(example_id)
-			results[example_id] = example_errors(row, config["schema"], config.get("input_kind", "text"), project.images_dir, resolver)
+			results[example_id] = example_errors(row, schema, config.get("input_kind", "text"), project.images_dir, resolver)
 		store.set_errors(results.items(), key)
 		return results
 

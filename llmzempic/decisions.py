@@ -82,12 +82,23 @@ def schema_questions(schema):
 				questions.append({"name": name, "type": kind, "instructions": description, "options": list(options)})
 		elif _types(prop) == ["boolean"]:
 			questions.append({"name": name, "type": "predicate", "instructions": description, "options": [True, False]})
+		elif _types(prop) and set(_types(prop)) <= {"number", "integer", "null"} and _types(prop) != ["null"]:
+			problems.append(
+				f'"{name}" is a number, and decision models answer only option lists and yes/no fields. Every answer '
+				"already comes with a confidence (0 to 1), so remove it, or switch the answer back to JSON, where each "
+				"example needs a value for it."
+			)
 		else:
 			problems.append(
 				f'"{name}" isn\'t an option list or a yes/no field. Decision models answer only those; '
 				"remove it or switch the answer back to JSON."
 			)
 	return questions, problems
+
+
+def is_question_kind(prop):
+	"""An option list or a yes/no field: the kinds of field a decision model can answer (and learn)."""
+	return isinstance(prop, dict) and (isinstance(prop.get("enum"), list) or _types(prop) == ["boolean"])
 
 
 def humanize(name):

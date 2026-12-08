@@ -19,6 +19,7 @@ const ANSWER_CARDS = [
 
 const SCORE_KEY = "x-score";
 const isDecisions = () => S.config.answer_mode === "decisions";
+const isNumber = (prop) => Boolean(prop) && [prop.type].flat().every((t) => t === "number" || t === "integer" || t === "null") && [prop.type].flat().some((t) => t === "number" || t === "integer");
 
 // The questions a decision model answers: one per top-level option list (choice, or score when ordered) or yes/no field.
 function decisionQuestions() {
@@ -55,7 +56,8 @@ function questionsCard() {
 						? seg([["choice", "Choice"], ["score", "Ordered score"]], q.type, (v) => setScore(q.prop, v === "score"), { label: `${q.name} answer type` })
 						: null,
 				),
-				h("span", { class: "muted small" }, q.prop && q.prop.description ? q.prop.description : q.type ? "Add a description to the field to phrase the question." : "Only option lists and yes/no fields can be questions."),
+				h("span", { class: "muted small" }, q.prop && q.prop.description ? q.prop.description : q.type ? "Add a description to the field to phrase the question." : isNumber(q.prop)
+					? "Numbers can't be questions, and every answer already comes with a confidence: remove this field." : "Only option lists and yes/no fields can be questions."),
 				q.options.length ? h("span", { class: "faint small ellipsis" }, q.type === "score" ? `Levels, lowest first: ${q.options.join(" < ")}` : q.options.join(", ")) : null,
 			))) : h("p", { class: "faint" }, "Add option lists or yes/no fields to the output."),
 		),

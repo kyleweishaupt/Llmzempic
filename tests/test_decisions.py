@@ -39,6 +39,10 @@ def test_schema_fields_become_typed_questions():
 	questions, problems = decisions.schema_questions(bad)
 	assert questions == []
 	assert len(problems) == 4 and "isn't an option list" in problems[0] and "null" in problems[1]
+	questions, problems = decisions.schema_questions({"type": "object", "properties": {"score": {"type": "integer"}, "rate": {"type": ["number", "null"]}}})
+	assert questions == [] and all("is a number" in p and "confidence" in p for p in problems)
+	assert not decisions.is_question_kind({"type": "integer"}) and decisions.is_question_kind({"type": "boolean"})
+	assert decisions.is_question_kind({"type": "string", "enum": ["a", "b"]}) and not decisions.is_question_kind(None)
 	assert decisions.schema_questions({"type": "object"})[1]
 
 
@@ -264,6 +268,14 @@ def test_decision_project_view_and_run(env):  # noqa: F811
 	view = client.put(f"/api/projects/{pid}", json={"config": {"schema": schema}}).json()
 	assert any('"note"' in e for e in view["schema_errors"])
 	assert "isn't an option list" in client.post(f"/api/projects/{pid}/runs").json()["detail"]
+
+	# A required number isn't asked of examples (nobody labels a score), only of the schema, once.
+	scored = {"type": "object", "properties": {**SCHEMA["properties"], "score": {"type": "integer", "maximum": 100}}, "required": ["intent", "score"]}
+	view = client.put(f"/api/projects/{pid}", json={"config": {"schema": scored}}).json()
+	assert any('"score" is a number' in e for e in view["schema_errors"])
+	client.put(f"/api/projects/{pid}/examples", json={"examples": [{"input": "a", "output": {"intent": "sales"}}, {"input": "b", "output": {"score": 5}}]})
+	data = checked(client, pid)
+	assert data["counts"]["problems"] == 1 and [e["errors"] for e in data["examples"]] == [[], ["Missing intent"]]
 
 	client.put(f"/api/projects/{pid}", json={"config": {"schema": SCHEMA}})
 	examples = [{"input": f"text {i}", "output": {"intent": "billing" if i % 2 else "sales", "urgency": "low", "is_toxic": i == 3}} for i in range(12)]
