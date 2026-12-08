@@ -369,6 +369,17 @@ dialog.review:not([open]) { display: none; }
 .intake-text > summary { color: var(--text-2); font-weight: 600; cursor: pointer; }
 .intake-text textarea { margin-top: var(--sp-2); min-height: 60px; }
 .intake-progress { display: flex; flex-direction: column; gap: var(--sp-2); }
+.intake .dialog-foot { position: sticky; bottom: 0; z-index: 1; }
+.intake-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--sp-3); }
+.intake-grid .gcard:hover { box-shadow: none; }
+.intake-grid .gcard.own { border-color: var(--accent-line); }
+.intake-grid .gcard.bad { border-color: var(--bad-line); }
+.intake-grid .gbody { gap: var(--sp-1); padding: var(--sp-2); }
+.intake-grid .labels-only .of-field { flex-direction: column; align-items: stretch; gap: 2px; }
+.intake-grid .labels-only .seg { width: 100%; }
+.intake-grid .labels-only .seg button { flex: 1; justify-content: center; }
+.icard-name { display: flex; align-items: center; gap: var(--sp-1); min-height: 28px; }
+.icard-reset { flex: none; }
 
 @media (max-width: 900px) {
 	.example-row { grid-template-columns: minmax(0, 1fr); padding-right: var(--sp-5); }

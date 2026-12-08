@@ -43,11 +43,19 @@ then `pip install -e .[train,cuda]`.
 	- JSONL: `{"input": "...", "output": {...}}` per line (also `prompt`/`completion`, or OpenAI
 		`{"messages": [...]}` records)
 	- JSON array of the same objects
-	- CSV/TSV: an `input` (or `text`) column plus either an `output` JSON column or one column per
-		output field, typed using the schema
+	- CSV/TSV or Excel (.xlsx, first sheet): an `input` (or `text`) column plus either an `output`
+		JSON column or one column per output field, typed using the schema (`yes`/`no`, `true`/`false`
+		or `1`/`0` for yes/no fields). With a single-field answer, an `answer` column fills that field.
 
-	Image projects: drop, paste or choose a batch of images and give the whole batch its answer
-	(add the hot dogs as "yes", then the rest as "no"). Big photos are rotated per their EXIF data
+	Image projects: drop, paste or choose a batch of images and give the whole batch its answer, then
+	pick a different answer on any image in the batch that needs one (set the batch to "no", then click
+	"yes" on the hot dogs). Or give each file its answer with a spreadsheet: **Answers from a
+	spreadsheet…** in the same dialog (or drop the sheet along with the images, or choose both with
+	**Add images with a spreadsheet of answers…** under Import / export) reads a CSV, TSV or
+	.xlsx file with an `image` (or `file`, `filename`) column and one column per answer field, such as
+	`file,hot_dog` / `IMG_0412.jpg,yes`. Rows match images by file name, in any case and ignoring
+	folders; the dialog says which images the sheet missed and which rows name no chosen image, and
+	blank or unrecognized answers are left for you to set. Big photos are rotated per their EXIF data
 	and shrunk to 1280 px in the browser before upload; identical images are stored once. The gallery
 	has answer buttons on every card, Shift-click range selection to set an answer for or delete many
 	at once (with undo), and a full-size review view for fast labeling: `1`-`9` set the first yes/no

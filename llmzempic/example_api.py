@@ -1,5 +1,6 @@
 """Routes for a project's examples: server-side paging and filters, single edits checked on the spot,
-bulk operations with undo, streaming import of files of any size, and JSONL export."""
+bulk operations with undo, streaming import of files of any size, spreadsheets of answers for image
+files, and JSONL export."""
 
 import json
 import os
@@ -10,12 +11,13 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
 from .checks import stats
-from .data import iter_records
+from .data import UnreadableFile, answer_sheet, iter_records
 from .example_store import Filter
 from .schema_tools import infer_schema
 
 MAX_WARNINGS = 50
 IMPORT_MODES = ("append", "replace", "update")
+MAX_SHEET_BYTES = 50 * 1024 * 1024
 
 
 def _filter(kind="all", search="", field=None, value=None, label_kind=None):
@@ -119,16 +121,34 @@ def example_router(ws, project_or_404, checker):
 			raise HTTPException(400, f"mode must be one of: {', '.join(IMPORT_MODES)}")
 		temp = project.path / f".import-{uuid.uuid4().hex}.tmp"
 		try:
-			with open(temp, "wb") as f:
-				async for chunk in request.stream():
-					f.write(chunk)
+			await _receive(request, temp)
 			result = await run_in_threadpool(_import_file, project, temp, filename, mode)
+		except UnreadableFile as e:
+			raise HTTPException(400, str(e))
 		finally:
 			temp.unlink(missing_ok=True)
 		if not result["added"] and not result["updated"]:
 			raise HTTPException(400, "; ".join(result["warnings"][:5]) or "No examples found in the file.")
 		checker.ensure(project, ws.library, force=True)
 		return result
+
+	@router.post("/api/projects/{project_id}/answer-sheet")
+	async def read_answer_sheet(project_id: str, request: Request, filename: str = ""):
+		"""Read a spreadsheet (raw body) that gives image files their answers, without saving anything:
+		the browser matches its rows to the files being added by name."""
+		project = project_or_404(project_id)
+		temp = project.path / f".sheet-{uuid.uuid4().hex}.tmp"
+		try:
+			if not await _receive(request, temp, MAX_SHEET_BYTES):
+				raise HTTPException(413, f"A spreadsheet of answers can be at most {MAX_SHEET_BYTES // (1024 * 1024)} MB.")
+			rows, warnings = await run_in_threadpool(answer_sheet, temp, os.path.basename(filename), project.load_config()["schema"])
+		except UnreadableFile as e:
+			raise HTTPException(400, str(e))
+		finally:
+			temp.unlink(missing_ok=True)
+		if not rows:
+			raise HTTPException(400, "; ".join(warnings[:5]) or "The spreadsheet lists no image files.")
+		return {"rows": rows, "warning_count": len(warnings), "warnings": warnings[:MAX_WARNINGS]}
 
 	@router.get("/api/projects/{project_id}/examples/export")
 	def export_examples(project_id: str):
@@ -150,6 +170,18 @@ def example_router(ws, project_or_404, checker):
 		return {"schema": infer_schema(outputs)}
 
 	return router
+
+
+async def _receive(request, path, limit=None):
+	"""Stream the request body to a file; False (and stop) once it passes limit bytes."""
+	size = 0
+	with open(path, "wb") as f:
+		async for chunk in request.stream():
+			size += len(chunk)
+			if limit is not None and size > limit:
+				return False
+			f.write(chunk)
+	return True
 
 
 def _import_file(project, path, filename, mode):

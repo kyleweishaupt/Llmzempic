@@ -1,7 +1,9 @@
-import { uploadImage } from "./api.js";
-import { $, button, callout, h, icon, mount } from "./dom.js";
+import { uploadFile, uploadImage } from "./api.js";
+import { answered, matchRows, sheetAnswer } from "./answer-sheet.js";
+import { $, button, callout, h, icon, mount, seg } from "./dom.js";
 import { toast } from "./feedback.js";
 import { plural } from "./format.js";
+import { jsonBlock } from "./json-view.js";
 import { outputForm } from "./output-form.js";
 import { addExamples } from "./example-ops.js";
 import { blankOutput, labelFields } from "./schema-model.js";
@@ -10,6 +12,9 @@ import { S, isImageProject, schemaTree } from "./state.js";
 const MAX_SIDE = 1280;
 const KEEP_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const PARALLEL = 3;
+const PAGE = 60;
+const SHEET_TYPES = ".csv,.tsv,.xlsx";
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
 // Orient (EXIF) and shrink big photos in the browser: uploads stay small and training sees what
 // the user sees. Images that are already small and web-friendly are sent untouched.
@@ -36,65 +41,230 @@ export async function prepareImage(file) {
 	return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("couldn't be converted"))), "image/jpeg", 0.9));
 }
 
+export const sheetFiles = (list) => [...(list || [])].filter((f) => /\.(csv|tsv|xlsx)$/i.test(f.name));
 export const imageFiles = (list) => [...(list || [])].filter((f) => f.type.startsWith("image/") || /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(f.name));
 
 export async function uploadPrepared(file) {
 	return uploadImage(S.pid, await prepareImage(file));
 }
 
-// Upload files with a few in flight; onDone(file, name) / onFail(file, error) fire per file.
+// Upload files with a few in flight; onDone(file, name, index) / onFail(file, error) fire per file.
 async function uploadAll(files, { onDone, onFail, stopped }) {
 	let next = 0;
 	const worker = async () => {
 		while (next < files.length && !stopped()) {
-			const file = files[next++];
+			const i = next++;
 			try {
-				onDone(file, await uploadPrepared(file));
+				onDone(files[i], await uploadPrepared(files[i]), i);
 			} catch (e) {
-				onFail(file, e);
+				onFail(files[i], e);
 			}
 		}
 	};
 	await Promise.all(Array.from({ length: PARALLEL }, worker));
 }
 
-export function openIntake(files) {
-	files = imageFiles(files);
+// Every image gets the shared answer unless it has its own: picked on its card, or read from a
+// spreadsheet that lists file names with their answers.
+export function openIntake(list) {
+	const files = imageFiles(list);
+	const sheets = sheetFiles(list);
 	if (!files.length) {
-		toast("Those files aren't images.", true);
+		toast(sheets.length ? "Choose the images together with the spreadsheet: it gives each of them its answer." : "Those files aren't images.", true);
 		return;
 	}
 	const parsed = schemaTree();
-	const answer = structuredClone(S.lastLabel) || blankOutput(S.config.schema);
+	const labels = parsed.ok ? labelFields(parsed.root) : [];
+	// Unlabeled imports would all need fixing one by one, so wait until each required label is set.
+	const required = labels.filter((f) => f.required);
+	const shared = structuredClone(S.lastLabel) || blankOutput(S.config.schema);
+	const own = files.map(() => null); // an image's own answer; null uses the shared one
+	const texts = files.map(() => null); // an image's own text, from a spreadsheet
+	const answerOf = (i) => own[i] ?? shared;
+	const missing = () => files.reduce((n, _, i) => n + (answered(answerOf(i), required) ? 0 : 1), 0);
 	let text = "";
 	let stop = false;
 	let running = false;
+	let reading = false; // a spreadsheet is being read; its answers mustn't land mid-upload
+	let sheetRows = null; // the images matched by spreadsheets, once one is loaded
+	let filter = "all";
+	let listed = []; // the images the filter showed when the grid was drawn
+	let shown = 0;
 
 	const dlg = h("dialog", { class: "wide intake" });
-	const urls = files.slice(0, 18).map((f) => URL.createObjectURL(f));
+	const urls = new Map();
+	const urlOf = (i) => urls.get(i) || urls.set(i, URL.createObjectURL(files[i])).get(i);
 	const close = () => {
 		if (running) return;
-		urls.forEach(URL.revokeObjectURL);
+		urls.forEach((u) => URL.revokeObjectURL(u));
 		dlg.close();
 		dlg.remove();
 	};
 	const textArea = h("textarea", { rows: 2, placeholder: "Usually empty. Use it when the instructions need extra context per image." });
 	textArea.addEventListener("input", () => (text = textArea.value));
 	const progressSlot = h("div", { class: "intake-progress", hidden: true });
+	const sheetSlot = h("div", {});
+	const filterSlot = h("div", {});
+	const status = h("span", { class: "muted small grow", role: "status" });
+	const grid = h("div", { class: "gallery intake-grid" });
+	const moreSlot = h("div", {});
+	const cards = new Map(); // file index → card, for the cards on screen
 	const addBtn = button(`Add ${plural(files.length, "example")}`, { kind: "primary", icon: "plus" });
-	// Unlabeled imports would all need fixing one by one, so wait until each required label is set.
-	const required = parsed.ok ? labelFields(parsed.root).filter((f) => f.required) : [];
-	const labeled = () => required.every((f) => answer && answer[f.name] !== undefined);
-	const syncAdd = () => { addBtn.disabled = running || !labeled(); };
-	syncAdd();
 	const cancelBtn = button("Cancel", { kind: "ghost", onclick: () => { if (running) stop = true; else close(); } });
+	const sheetBtn = button("Answers from a spreadsheet…", { icon: "upload", kind: "secondary", size: "sm", title: "A CSV or Excel file with a file name column and one column per answer field", onclick: pickSheet });
+
+	function cardAnswer(i) {
+		const value = own[i] ?? structuredClone(shared);
+		if (!parsed.ok || !isObj(value)) return own[i] == null ? null : jsonBlock(own[i], "tiny");
+		// Picking an answer on a card that uses the shared one makes this copy its own.
+		return outputForm(parsed.root, value, () => { own[i] = value; markCard(i); sync(); },
+			{ labelsOnly: labels.length > 0, keyPrefix: `intake-${i}` });
+	}
+
+	function markCard(i) {
+		const el = cards.get(i);
+		if (!el) return;
+		el.classList.toggle("own", own[i] != null);
+		// Cards that use the shared answer aren't flagged: it's answered once, above them.
+		el.classList.toggle("bad", own[i] != null && !answered(own[i], required));
+		$(".icard-reset", el).hidden = own[i] == null;
+	}
+
+	function redrawAnswer(i) {
+		const el = cards.get(i);
+		if (el) mount($(".icard-answer", el), cardAnswer(i));
+		markCard(i);
+	}
+
+	function card(i) {
+		const el = h("article", { class: "gcard" },
+			h("div", { class: "gthumb" }, h("img", { src: urlOf(i), alt: files[i].name, loading: "lazy", decoding: "async" })),
+			h("div", { class: "gbody" },
+				h("div", { class: "icard-name" },
+					h("span", { class: "faint small ellipsis grow", title: files[i].name }, files[i].name),
+					button(null, { icon: "x", kind: "ghost", size: "sm", cls: "icard-reset", title: "Use the answer for all images",
+						onclick: () => { own[i] = null; redrawAnswer(i); sync(); } })),
+				h("div", { class: "icard-answer" }, cardAnswer(i)),
+				texts[i] ? h("p", { class: "gtext faint small ellipsis", title: texts[i] }, texts[i]) : null,
+			),
+		);
+		cards.set(i, el);
+		markCard(i);
+		return el;
+	}
+
+	// Cards come in pages: hundreds of full-size photos at once would be slow to decode.
+	const FILTERS = {
+		all: () => true,
+		missing: (i) => !answered(answerOf(i), required),
+		unmatched: (i) => sheetRows && !sheetRows.has(i),
+	};
+	const count = (key) => files.reduce((n, _, i) => n + (FILTERS[key](i) ? 1 : 0), 0);
+	function showMore() {
+		grid.append(...listed.slice(shown, shown + PAGE).map(card));
+		shown = Math.min(listed.length, shown + PAGE);
+		const left = listed.length - shown;
+		mount(moreSlot, left > 0 ? button(`Show ${Math.min(left, PAGE)} more (${left.toLocaleString()} not shown)`, { kind: "secondary", size: "sm", onclick: showMore }) : null);
+	}
+	function renderGrid() {
+		cards.clear();
+		listed = files.map((_, i) => i).filter(FILTERS[filter]);
+		shown = 0;
+		mount(grid);
+		showMore();
+	}
+
+	function sync() {
+		const n = missing();
+		const unmatched = count("unmatched");
+		const owned = own.filter((a) => a != null).length;
+		addBtn.disabled = running || reading || n > 0;
+		status.textContent = [
+			owned ? `${owned.toLocaleString()} with their own answer` : "",
+			n ? `${plural(n, "image")} still ${n === 1 ? "needs" : "need"} an answer` : "",
+		].filter(Boolean).join(" · ");
+		const options = [
+			["all", `All ${files.length.toLocaleString()}`],
+			required.length && (n || filter === "missing") ? ["missing", `Need an answer (${n.toLocaleString()})`] : null,
+			unmatched || filter === "unmatched" ? ["unmatched", `Not in the spreadsheet (${unmatched.toLocaleString()})`] : null,
+		].filter(Boolean);
+		mount(filterSlot, options.length > 1 ? seg(options, filter, (v) => { filter = v; renderGrid(); sync(); }, { label: "Show" }) : null);
+	}
+
+	function pickSheet() {
+		const input = h("input", { type: "file", accept: SHEET_TYPES });
+		input.addEventListener("change", () => { if (input.files[0]) loadSheet(input.files[0]); });
+		input.click();
+	}
+
+	async function loadSheet(file) {
+		sheetBtn.disabled = true;
+		reading = true;
+		sync();
+		mount(sheetSlot, h("p", { class: "row muted small" }, h("span", { class: "spinner" }), `Reading ${file.name}…`));
+		try {
+			const res = await uploadFile(`/projects/${S.pid}/answer-sheet?${new URLSearchParams({ filename: file.name })}`, file);
+			const blank = blankOutput(S.config.schema);
+			const { matches, unused } = matchRows(files, res.rows);
+			sheetRows ??= new Set();
+			for (const [i, row] of matches) {
+				own[i] = sheetAnswer(row.output, blank);
+				texts[i] = row.input || null;
+				sheetRows.add(i);
+			}
+			mount(sheetSlot, sheetNote(file.name, matches.size, unused, res));
+			filter = "all";
+			renderGrid();
+			sync();
+		} catch (e) {
+			mount(sheetSlot, callout("bad", "alert-circle", h("b", {}, `${file.name} couldn't be read: `), e.message));
+		} finally {
+			reading = false;
+			sheetBtn.disabled = running;
+			sync();
+		}
+	}
+
+	function sheetNote(name, matched, unused, res) {
+		const rest = files.length - matched;
+		const clean = !rest && !unused.length && !res.warning_count;
+		return callout(clean ? "info" : "warn", clean ? "check-circle" : "alert",
+			h("b", {}, !matched ? `None of the rows in ${name} name the images you chose.`
+				: rest ? `${name} has answers for ${matched.toLocaleString()} of ${plural(files.length, "image")}.`
+				: `${name} has an answer for every image.`),
+			matched && rest ? ` The other ${rest.toLocaleString()} use the answer for all images (show them with "Not in the spreadsheet").` : null,
+			!matched ? " Its file name column has to match the image file names." : null,
+			unused.length ? h("p", { class: "small" }, `${plural(unused.length, "row")} ${unused.length === 1 ? "names a file" : "name files"} you didn't choose: `,
+				unused.slice(0, 5).map((r) => r.file).join(", "), unused.length > 5 ? "…" : "") : null,
+			res.warning_count ? h("ul", { class: "small" }, res.warnings.slice(0, 6).map((w) => h("li", {}, w))) : null,
+			res.warning_count > 6 ? h("p", { class: "small" }, `…and ${(res.warning_count - 6).toLocaleString()} more.`) : null,
+		);
+	}
+
+	const body = h("div", { class: "dialog-body" },
+		h("div", { class: "field" },
+			h("div", { class: "spread" }, h("span", { class: "field-label" }, "Answer for all images"), sheetBtn),
+			parsed.ok ? outputForm(parsed.root, shared, () => { for (const i of cards.keys()) if (own[i] == null) redrawAnswer(i); sync(); }, { keyPrefix: "intake" })
+				: h("p", { class: "faint" }, "Set answers per image after adding them, or load them from a spreadsheet."),
+		),
+		sheetSlot,
+		h("details", { class: "intake-text" }, h("summary", {}, "Same text for every image (optional)"), textArea),
+		h("div", { class: "stack" },
+			h("div", { class: "spread" }, h("span", { class: "field-label" }, parsed.ok ? "Images · pick a different answer on any that need one" : "Images"), filterSlot),
+			grid,
+			moreSlot,
+		),
+		progressSlot,
+	);
 
 	addBtn.addEventListener("click", async () => {
 		running = true;
 		addBtn.disabled = true;
+		sheetBtn.disabled = true;
+		body.inert = true;
 		cancelBtn.textContent = "Stop";
 		progressSlot.hidden = false;
-		S.lastLabel = structuredClone(answer);
+		S.lastLabel = structuredClone(shared);
 		const known = new Set();
 		const failures = [];
 		let done = 0, added = 0, skipped = 0;
@@ -119,12 +289,12 @@ export function openIntake(files) {
 		tick();
 		await uploadAll(files, {
 			stopped: () => stop,
-			onDone: (file, name) => {
+			onDone: (file, name, i) => {
 				done++;
 				if (known.has(name)) skipped++;
 				else {
 					known.add(name);
-					pending.push({ input: text, image: name, output: structuredClone(answer) });
+					pending.push({ input: texts[i] ?? text, image: name, output: structuredClone(answerOf(i)) });
 					if (pending.length >= 50) flush();
 				}
 				tick();
@@ -154,26 +324,24 @@ export function openIntake(files) {
 
 	mount(dlg,
 		h("div", { class: "dialog-head" },
-			h("div", {}, h("h2", {}, `Add ${plural(files.length, "image")}`), h("p", {}, "Each image becomes an example with the answer you set here. You can change any of them later.")),
+			h("div", {}, h("h2", {}, `Add ${plural(files.length, "image")}`),
+				h("p", {}, "Each image becomes an example. Set the answer most of them share, pick a different one on any image that differs, or load a spreadsheet of file names and answers. You can change any of them later.")),
 			button(null, { icon: "x", kind: "ghost", title: "Close", onclick: () => cancelBtn.click() }),
 		),
-		h("div", { class: "dialog-body" },
-			h("div", { class: "intake-thumbs" }, urls.map((u) => h("img", { src: u, alt: "" })),
-				files.length > urls.length ? h("span", { class: "more" }, `+${files.length - urls.length}`) : null),
-			h("div", { class: "field" }, h("span", { class: "field-label" }, "Answer for all of them"),
-				parsed.ok ? outputForm(parsed.root, answer, syncAdd, { keyPrefix: "intake" }) : h("p", { class: "faint" }, "Set answers per image after adding them.")),
-			h("details", { class: "intake-text" }, h("summary", {}, "Same text for every image (optional)"), textArea),
-			progressSlot,
-		),
-		h("div", { class: "dialog-foot" }, cancelBtn, addBtn),
+		body,
+		h("div", { class: "dialog-foot" }, status, cancelBtn, addBtn),
 	);
 	dlg.addEventListener("cancel", (e) => { e.preventDefault(); cancelBtn.click(); });
+	renderGrid();
+	sync();
 	document.body.append(dlg);
 	dlg.showModal();
+	if (sheets.length) loadSheet(sheets[0]);
 }
 
-export function pickImages(onFiles = openIntake) {
-	const input = h("input", { type: "file", accept: "image/*", multiple: true });
+// sheets: also accept a spreadsheet of answers chosen along with the images.
+export function pickImages(onFiles = openIntake, { sheets = false } = {}) {
+	const input = h("input", { type: "file", accept: sheets ? `image/*,${SHEET_TYPES}` : "image/*", multiple: true });
 	input.addEventListener("change", () => onFiles([...input.files]));
 	input.click();
 }

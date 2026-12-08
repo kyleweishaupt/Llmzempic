@@ -123,7 +123,7 @@ async function addTextExample() {
 }
 
 function importFile(mode) {
-	const input = h("input", { type: "file", accept: ".jsonl,.json,.csv,.tsv,.txt" });
+	const input = h("input", { type: "file", accept: ".jsonl,.json,.csv,.tsv,.xlsx,.txt" });
 	input.addEventListener("change", async () => {
 		const file = input.files[0];
 		if (!file) return;
@@ -162,6 +162,7 @@ function header() {
 		),
 		h("div", { class: "row" },
 			menu(button("Import / export", { icon: "folder", kind: "secondary" }), [
+				image ? { label: "Add images with a spreadsheet of answers…", icon: "image", onclick: () => pickImages(openIntake, { sheets: true }) } : null,
 				...Object.entries(IMPORT_MODES).map(([mode, text]) => ({ label: `Import a file: ${text.toLowerCase()}`, icon: "upload", onclick: () => importFile(mode) })),
 				image ? null : { label: "Import from Hugging Face…", icon: "database", onclick: hubImportDialog },
 				image ? null : { label: "Generate examples with an LLM…", icon: "layers", onclick: synthesizeDialog },
@@ -237,9 +238,9 @@ function emptyView() {
 	if (isImageProject()) {
 		return h("button", { type: "button", class: "dropzone big", onclick: () => pickImages(openIntake) },
 			icon("upload"), h("b", {}, "Drop images here, paste them, or click to choose"),
-			h("span", { class: "muted" }, "Add a batch of pictures that need the same answer, then the next batch. Aim for at least 20 per label."));
+			h("span", { class: "muted" }, "Give the batch one answer, pick a different one for any image, or drop a CSV or Excel sheet of file names and answers along with them. Aim for at least 20 per label."));
 	}
-	return emptyState("text", "No examples yet", "Add inputs with the answer you expect, or import a JSONL or CSV file of any size. Aim for at least 20; 100+ covering every label is better.",
+	return emptyState("text", "No examples yet", "Add inputs with the answer you expect, or import a JSONL, CSV or Excel file of any size. Aim for at least 20; 100+ covering every label is better.",
 		button("Add example", { icon: "plus", kind: "primary", onclick: addTextExample }),
 		button("Import a file", { icon: "upload", kind: "secondary", onclick: () => importFile("append") }));
 }
