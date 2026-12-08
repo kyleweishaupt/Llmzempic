@@ -489,18 +489,23 @@ def build_response(model, questions, scores, usage, temperature=1.0, settings=No
 	a plain min_confidence number); curves: per-question precision curves for "auto" thresholds."""
 	if not isinstance(settings, dict):
 		settings = {"min_confidence": settings}
-	answers = [
-		build_answer(q, softmax(s, question_temperature(q, temperature)), question_threshold(q, settings, curves))
-		for q, s in zip(questions, scores)
-	]
-	return {
+	probs = [softmax(s, question_temperature(q, temperature)) for q, s in zip(questions, scores)]
+	answers = [build_answer(q, p, question_threshold(q, settings, curves)) for q, p in zip(questions, probs)]
+	refused = [a["name"] for a in answers if a.get("refused")]
+	response = {
 		"id": f"dec_{uuid.uuid4().hex[:24]}",
 		"object": "decision",
 		"created": int(time.time()),
 		"model": model,
+		# The answers as the project's output object; a refused answer is null, so only requests that set
+		# min_confidence can get a value that isn't in the designed shape.
+		"output": {q["name"]: None if q["name"] in refused else predicted_value(q, p) for q, p in zip(questions, probs)},
 		"answers": answers,
 		"usage": usage_of(usage),
 	}
+	if refused:
+		response["refused"] = refused
+	return response
 
 
 # Metrics

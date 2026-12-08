@@ -15,9 +15,9 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__, decisions, hardware
 from .checks import Checker
+from .client_guide import client_guide
 from .data import InvalidExample
 from .dataset_api import dataset_router
-from .decision_snippets import all_decision_snippets
 from .example_api import example_router
 from .package_api import package_router
 from .fileio import read_json, tail_text
@@ -30,13 +30,12 @@ from .metrics import label_breakdown
 from .ref_metrics import ref_scores
 from .prompts import build_system_prompt
 from .runs import (
-	GGUF_TYPES, RunError, create_run, list_export_files, model_name, prepare_export, prepare_prediction,
+	GGUF_TYPES, RunError, create_run, list_export_files, prepare_export, prepare_prediction,
 	read_events, run_summary, serve_folder,
 )
 from .decision_monitor import feedback_examples, monitor_stats
-from .refs import export_contract, referenced_ids
+from .refs import referenced_ids
 from .schema_tools import TEMPLATES, check_schema
-from .snippets import all_snippets
 from .workspace import PRESETS, Workspace, load_catalog
 
 WEB_DIR = Path(__file__).with_name("web")
@@ -169,8 +168,8 @@ def create_app(workspace=None, jobs=None, hw_cache=None, allowed_hosts=None):
 		hw = hw_cache.get()
 		models = []
 		for model in load_catalog():
-			fit, detail = hardware.model_fit(model["params_b"], hw)
-			models.append({**model, "fit": fit, "fit_detail": detail})
+			fit, detail, memory = hardware.model_fit(model["params_b"], hw)
+			models.append({**model, "fit": fit, "fit_detail": detail, "memory_gb": memory})
 		return {"models": models, "templates": TEMPLATES, "presets": PRESETS, "gguf_types": GGUF_TYPES}
 
 	@app.get("/api/settings")
@@ -213,7 +212,7 @@ def create_app(workspace=None, jobs=None, hw_cache=None, allowed_hosts=None):
 		name = str(payload.get("name") or "").strip()
 		if not name:
 			raise HTTPException(400, "Give the project a name.")
-		project = ws.create(name, payload.get("template") or "classification")
+		project = ws.create(name, payload.get("template"))
 		return project_view(project)
 
 	@app.get("/api/projects/{project_id}")
@@ -382,24 +381,7 @@ def create_app(workspace=None, jobs=None, hw_cache=None, allowed_hosts=None):
 
 	@app.get("/api/projects/{project_id}/runs/{run_id}/snippets")
 	def snippets(project_id: str, run_id: str):
-		run_dir = run_or_404(project_or_404(project_id), run_id)
-		spec = read_json(run_dir / "run.json", {})
-		options = read_json(run_dir / "export" / "options.json", {}) or {}
-		export_status = read_json(run_dir / "export" / "status.json", {}) or {}
-		name = options.get("ollama_name") or model_name(spec)
-		if decisions.is_decision_spec(spec):
-			return {"name": name, "datasets": {}, "snippets": all_decision_snippets(name, spec["questions"], str(run_dir))}
-		manifest = read_json(run_dir / "export" / "llmzempic.json", {}) or {}
-		schema, refs = export_contract(spec["schema"], spec.get("datasets"))
-		return {
-			"name": name,
-			"datasets": refs,
-			"snippets": all_snippets(
-				name, schema, spec["system_prompt"], export_status.get("gguf"), manifest.get("context_size", 4096),
-				vision=spec.get("input_kind") == "image", mmproj_file=export_status.get("mmproj"), image_tokens=manifest.get("image_max_tokens"),
-				refs=refs,
-			),
-		}
+		return client_guide(run_or_404(project_or_404(project_id), run_id))
 
 	@app.post("/api/projects/{project_id}/runs/{run_id}/open")
 	def open_folder(project_id: str, run_id: str):

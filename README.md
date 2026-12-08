@@ -5,8 +5,8 @@ applications can use for logic**: a PHP site that classifies text, a C# desktop 
 files and gets a reliable report back, or an image check ("does this photo contain a hot dog?").
 
 You describe the task, design the output in a visual editor (it's a JSON Schema underneath), add
-examples (text or images), pick a base model and train. Llmzempic fine-tunes with LoRA/QLoRA on your GPU, scores the result on held-out examples,
-and exports a GGUF model plus ready-to-paste PHP, C# and Python clients.
+examples (text or images) and train. Llmzempic fine-tunes with LoRA/QLoRA on your GPU, scores the result on held-out examples,
+and exports a GGUF model plus ready-to-paste PHP, C# and Python clients that run it without Llmzempic.
 
 Runs on **Windows and Linux** (Python 3.10+). The UI is a local web page; nothing leaves your
 machine except model downloads from Hugging Face.
@@ -30,9 +30,13 @@ then `pip install -e .[train,cuda]`.
 
 ## Workflow
 
-1. **Task** - choose the input (text, or images with optional text) and the answer (JSON, or
-	[decisions](#decision-models) with calibrated probabilities), write instructions
-	("Classify the support ticket…") and design the answer. The visual editor covers text, numbers,
+A new project starts with one question, what the model should do: **Decide** (choose from options
+you list or answer yes or no, each answer with a confidence: a [decision model](#decision-models)) or
+**Extract** (fill in fields you design, as JSON). Each has its own starting points, and the project
+menu's **Change input or answer type…** switches later.
+
+1. **Task** - write instructions ("Classify the support ticket…") and design the answer: the questions
+	of a decision model, or the fields of an extraction model. The visual editor covers text, numbers,
 	yes/no, one or several of a list of options, values from a [data set](#data-sets), lists (with
 	at least / at most counts) and nested groups, with a live preview of the answer; switch to the raw
 	JSON Schema for anything else. Start from a template (classification,
@@ -68,11 +72,13 @@ then `pip install -e .[train,cuda]`.
 	20 examples is a minimum, 100-500 covering every label and edge case is better. The tab counts
 	examples per label (enum, boolean and tag fields) and flags labels with no examples and inputs
 	that appear more than once, especially copies with different outputs.
-3. **Model** - pick a base model: text models for text projects, vision models (SmolVLM, Qwen3-VL)
-	for image projects. Each one shows whether it fits your GPU. Bigger is smarter but
-	slower to train and run. Any Hugging Face model id or local folder works too.
-4. **Train** - presets (Quick / Balanced / Thorough) or advanced settings. Live loss chart and log.
-	When training ends the model is scored on held-out examples: valid JSON, matches schema, and
+3. **Train** - one button. The card names the base model the project starts with, one that fits this
+	machine; **Change** lists them all (text models for text projects, vision models such as SmolVLM and
+	Qwen3-VL for image projects) with whether each fits your GPU and a slider that hides models needing
+	more memory than you set. Bigger is smarter but slower to train and run; any Hugging Face model id
+	or local folder works too. Presets (Quick / Balanced / Thorough) or **Advanced…** set how hard to
+	train. Live loss chart and log.
+4. **Test** - when training ends the model is scored on held-out examples: valid JSON, matches schema, and
 	exact match, with per-example predictions. Held-out examples are picked in proportion for each
 	value of the first enum or boolean field, and copies of an input stay on the same side. Enum,
 	boolean and tag fields also get a per-label breakdown (how often each value is recognized,
@@ -87,7 +93,7 @@ then `pip install -e .[train,cuda]`.
 ## Decision models
 
 Many apps don't need generated text, just a fast typed decision: route a ticket, rate its urgency, flag
-a policy violation, check a photo. Choose **Decisions** as the answer on the Task tab and every top-level
+a policy violation, check a photo. Choose **Decide** when you make the project and every top-level
 output field becomes a question, phrased by the field's description:
 
 - an option list is a **choice** (up to 255 options), or an **ordered score** (a rubric of 2-10 levels;
@@ -120,8 +126,11 @@ are asked. Text, JSON, chat messages and images (vision models: SmolVLM, Qwen3-V
 	answers. Each question also gets an **auto threshold**: the confidence above which its answers were 90%
 	right. Training warns when held-out inputs nearly repeat training inputs (word-pair similarity of 80% or
 	more), since those make scores look better than the model is. **Try it** shows every option's probability.
-- **Serving**: `llmzempic serve --run <run or export folder>` keeps the model loaded and answers
+- **From your code**: an exported decision model needs only llama.cpp's `llama-server` and the client in the
+	export's `integration/` folder; see [Using the model from your code](#using-the-model-from-your-code).
+- **Serving with Llmzempic** (optional): `llmzempic serve --run <run or export folder>` keeps the model loaded and answers
 	`POST http://localhost:7871/v1/decisions`; `--model <base model>` serves any base model training-free.
+	Every response also carries the answers as one object in `output`.
 	Requests can leave `questions` out (all trained questions), name a trained question only, list fewer
 	choices, or bring new questions (answered, but not calibrated). `min_confidence` withholds less confident
 	answers (`"refused": true`, probabilities still reported): a number, or `"auto"` for each question's
@@ -164,12 +173,13 @@ Images go in chat messages, as OpenAI `image_url` parts with a base64 data URL o
 
 ### Exports
 
-Exporting a decision run writes `decisions.json` (the questions, the system prompt, the chat template around
-the user prompt, one prompt per question, the option numbers, calibration and thresholds), the LoRA adapter
-and calibration (so `llmzempic serve --run <export folder>` works on any machine), Python, PHP and C# clients
-for the Decisions API, a dependency-free Python client that reads the same probabilities from **vLLM** (each
-option number scored as part of the prompt with `echo` and `logprobs`; serve the merged model or the base
-model with `--enable-lora`), and the GGUF model, which answers each question's prompt with an option number.
+Exporting a decision run writes the GGUF model, which answers each question's prompt with an option number,
+`decisions.json` (the questions, the chat template around the user prompt, one prompt per question, the
+option numbers and their tokens, calibration and thresholds) and Python, PHP and C# clients that read the
+model through `llama-server` alone. It also writes the LoRA adapter and calibration with clients for the
+Decisions API (so `llmzempic serve --run <export folder>` works on any machine), and a dependency-free Python
+client that reads the same probabilities from **vLLM** (each option number scored as part of the prompt with
+`echo` and `logprobs`; serve the merged model or the base model with `--enable-lora`).
 
 ### Data for decision models
 
@@ -224,23 +234,37 @@ different schema or model without touching the original.
 
 ## Using the model from your code
 
-The exported folder contains `integration/client.php`, `integration/<Name>Client.cs` (with typed
-result classes generated from the schema) and a Python client. They call the model over HTTP:
+An exported model runs without Llmzempic. Start llama.cpp's `llama-server`, a single executable you can
+ship next to a desktop app or run beside a web site, with the command in the export's README:
 
-- **Ollama** (Windows/Linux/macOS): `ollama create <name> -f Modelfile` in the export folder, then
-	`POST /api/chat`. The instructions and schema are baked into the model's system prompt.
-- **llama.cpp's `llama-server`**: `llama-server -m <model>.gguf`, then the OpenAI-compatible
-	`POST /v1/chat/completions` with `system_prompt.txt` as the system message
-	(`integration/llama-server-request.json` is a complete example). This is a single executable you
-	can ship next to a desktop app.
+```
+llama-server -m <model>.gguf --port 8080 -c 4096
+```
 
-For image models the clients take an image path (plus optional text) and send the image base64
-encoded (Ollama `images`, llama-server `image_url`); run llama-server with `--mmproj` as shown in the
-export's README.
+Then call one of the clients in the export's `integration/` folder: `client.php`, `<Name>Client.cs`
+(with typed result classes generated from the output design) or `<name>_client.py`. Both kinds of model
+answer with the object you designed:
 
-The clients pass the JSON Schema to the server, which constrains decoding so every response is
-schema-valid JSON. Fine-tuning makes the *content* right; constrained decoding guarantees the
-*shape*. Use temperature 0 for deterministic answers.
+- **JSON projects**: the client sends the system prompt the model was trained with and the JSON Schema;
+	the server constrains decoding, so every response has the schema's shape. Fine-tuning makes the *content*
+	right; constrained decoding guarantees the *shape*.
+- **Decision projects**: the client reads `decisions.json` and scores every option of every question from
+	the server's token probabilities, so nothing is generated. It returns the answers as one object
+	(`{"intent": "billing", "urgent": true}`), a confidence from 0 to 1 for each, and the names of the answers
+	less confident than the level that was 90% right on held-out examples.
+
+A client never hands back free text. A reply that was cut off, an input that doesn't fit the context
+window and a server that isn't running all raise one error: `ModelReplyError` (Python),
+`ModelReplyException` (PHP) or `<Name>Client.ReplyException` (C#). JSON clients cap a reply at the longest
+answer seen in training plus half; pass a larger limit to raise it.
+
+For image models the clients take an image path (plus optional text); run llama-server with `--mmproj`
+as shown in the export's README. `integration/llama-server-request.json` is the JSON request for any other
+language.
+
+**Ollama** also runs JSON models: `ollama create <name> -f Modelfile` in the export folder, with the
+clients in `integration/ollama/`. Ollama shortens an input that is longer than the context window without
+saying so, where llama-server refuses it, so prefer llama-server when inputs can be long.
 
 Projects with data sets export each set as `datasets/<id>.txt` and a `grammar.gbnf` that spells the
 allowed values as a prefix tree. Start llama-server with `--grammar-file grammar.gbnf` (a 2024 or later
@@ -311,4 +335,6 @@ process), `decisions.py` (decision questions, prompts, answers and calibration; 
 `decision_monitor.py` (decision logs, drift, feedback), `decision_mcp.py` (MCP tool), `hub_import.py`,
 `synthetic.py` and `overlap.py` (labeling helpers and leak checks), `runs.py`, `workspace.py`, `example_store.py`, `checks.py` and `images.py` (on-disk
 projects), `datasets.py` and `refs.py` (data sets), `grammar.py` and `client_checks.py` (exports),
-`packages.py`, `catalog.json` (base model list).
+`server_clients.py` and `decision_clients.py` with `decision_client_php.py` / `decision_client_csharp.py`
+(the generated llama-server clients), `decision_contract.py` and `decision_export.py` (what a decision run
+exports), `client_guide.py` (the Export page's instructions), `packages.py`, `catalog.json` (base model list).

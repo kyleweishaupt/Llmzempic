@@ -4,7 +4,7 @@ import { toast, toastError } from "./feedback.js";
 import { loadProjects } from "./project.js";
 import { S, app } from "./state.js";
 
-function modal(build) {
+export function modal(build) {
 	const dlg = h("dialog", {});
 	const close = () => { dlg.close(); };
 	dlg.addEventListener("close", () => dlg.remove());
@@ -14,22 +14,43 @@ function modal(build) {
 	return dlg;
 }
 
+// The two kinds of model. Each starting point belongs to one (its answer_mode).
+export const DOORS = [
+	["decisions", "sliders", "Decide", "Choose from options you list, or answer yes or no. Each answer comes with a confidence."],
+	["json", "braces", "Extract", "Fill in fields you design: text, numbers, lists. For answers that are more than a choice, like a category plus a reason."],
+];
+
 export function newProjectDialog() {
-	let template = "classification";
+	let door = null;
+	let template = null;
 	const name = h("input", { type: "text", required: true, placeholder: "Is it a hot dog?", "aria-label": "Project name" });
+	const doors = h("div", { class: "choice-cards", role: "radiogroup", "aria-label": "What the model does" });
 	const grid = h("div", { class: "template-grid", role: "radiogroup", "aria-label": "Starting point" });
-	const draw = () => mount(grid, S.catalog.templates.map((t) => h("button", {
-		type: "button", role: "radio", class: "template-card", "aria-checked": String(t.id === template),
-		onclick: () => { template = t.id; draw(); },
-	},
-		h("span", { class: "choice-icon" }, icon(t.input_kind === "image" ? "image" : "text")),
-		h("span", {}, h("b", {}, t.name), h("span", { class: "muted small" }, t.description || "")),
-	)));
+	const rest = h("div", { class: "stack", hidden: true }, h("div", { class: "field" }, h("span", { class: "field-label" }, "Start from"), grid), field("Name", name));
+	const create = button("Create project", { kind: "primary", type: "submit", disabled: true });
+	const draw = () => {
+		const points = S.catalog.templates.filter((t) => t.answer_mode === door);
+		if (!points.some((t) => t.id === template)) template = points.length ? points[0].id : null;
+		mount(doors, DOORS.map(([value, iconName, title, text]) => h("button", {
+			type: "button", role: "radio", class: "choice-card", "aria-checked": String(door === value),
+			onclick: () => { door = value; draw(); name.focus(); },
+		}, h("span", { class: "choice-icon" }, icon(iconName)), h("span", {}, h("b", {}, title), h("span", { class: "muted small" }, text)),
+			door === value ? icon("check-circle", "choice-check") : null)));
+		mount(grid, points.map((t) => h("button", {
+			type: "button", role: "radio", class: "template-card", "aria-checked": String(t.id === template),
+			onclick: () => { template = t.id; draw(); },
+		},
+			h("span", { class: "choice-icon" }, icon(t.input_kind === "image" ? "image" : "text")),
+			h("span", {}, h("b", {}, t.name), h("span", { class: "muted small" }, t.description || "")),
+		)));
+		rest.hidden = !door;
+		create.disabled = !door;
+	};
 	draw();
 	const dlg = modal((close) => h("form", { method: "dialog", onsubmit: async (e) => {
 		e.preventDefault();
 		if (!name.value.trim()) { name.focus(); return; }
-		const submit = e.submitter || dlg.querySelector("[type=submit]");
+		const submit = create;
 		submit.disabled = true;
 		try {
 			const view = await api("/projects", { method: "POST", body: { name: name.value.trim(), template } });
@@ -44,16 +65,15 @@ export function newProjectDialog() {
 	} },
 		h("div", { class: "dialog-head" }, h("div", {}, h("h2", {}, "New project"), h("p", {}, "You can change everything later."))),
 		h("div", { class: "dialog-body" },
-			field("Name", name),
-			h("div", { class: "field" }, h("span", { class: "field-label" }, "Start from"), grid),
+			h("div", { class: "field" }, h("span", { class: "field-label" }, "What should the model do?"), doors),
+			rest,
 		),
 		h("div", { class: "dialog-foot" },
 			button("Cancel", { kind: "ghost", onclick: close }),
-			button("Create project", { kind: "primary", type: "submit" }),
+			create,
 		),
 	));
 	dlg.classList.add("wide");
-	name.focus();
 }
 
 export async function settingsDialog() {

@@ -2,6 +2,7 @@ import { api } from "./api.js";
 import { $, button, emptyState, h, icon, mount } from "./dom.js";
 import { confirmAction, saver, toast, toastError } from "./feedback.js";
 import { labelText, pct, plural, shortModel, when } from "./format.js";
+import { modelDialog, trainingChoices } from "./model.js";
 import { loadRuns, selectRun } from "./project.js";
 import { renderRunDetail, statePill } from "./run-view.js";
 import { S, activeJob, app, catalogModel, duplicateCounts, hardware, isImageProject, problemCount } from "./state.js";
@@ -19,11 +20,14 @@ function readiness() {
 			: S.checking.running || S.checking.done < S.checking.total
 			? [false, "", "Still checking examples. Start training when it finishes.", "examples"]
 			: [n >= 2 && bad === 0, `${plural(n, "example")}, all valid`, n < 2 ? "Add at least 2 examples" : `Fix ${plural(bad, "example")} on the Examples tab`, "examples"],
-		[Boolean(S.config.base_model) && fits, `Base model: ${entry ? entry.name : shortModel(S.config.base_model)}`,
-			!S.config.base_model ? "Choose a base model" : isImageProject() ? "Choose a vision model" : "Choose a text model", "model"],
 		[Boolean(hw && hw.can_train), "Training libraries installed",
 			`Install the training libraries (${hw ? hw.missing_train_packages.join(", ") || "PyTorch" : "…"}) with the setup script`, null],
 	];
+	// The model has its own row on the card; it joins the checklist only when it blocks training.
+	if (!S.config.base_model || !fits) {
+		checks.push([false, "", !S.config.base_model ? "Choose a base model"
+			: isImageProject() ? `${entry.name} can't read images: choose a vision model` : `${entry.name} is a vision model: choose a text model`, "model"]);
+	}
 	if (isImageProject() && hw && hw.can_train) {
 		checks.push([hw.can_train_images !== false, "Image libraries installed",
 			`Install ${(hw.missing_image_packages || []).join(" and ")} with the setup script`, null]);
@@ -39,7 +43,7 @@ function readiness() {
 		const { conflicts } = duplicateCounts();
 		if (conflicts) warnings.push(`${plural(conflicts, "input")} appear more than once with different answers; the model can't learn both.`);
 		if (S.stats.long_inputs) {
-			warnings.push(`About ${plural(S.stats.long_inputs, "example")} may be longer than the ${S.config.training.max_seq_length.toLocaleString()} token limit and would be skipped (Model tab, advanced settings).`);
+			warnings.push(`About ${plural(S.stats.long_inputs, "example")} may be longer than the ${S.config.training.max_seq_length.toLocaleString()} token limit and would be skipped (advanced settings).`);
 		}
 	}
 	if (hw && hw.device !== "cuda") warnings.push("No GPU: training is slow for models above about 0.5B parameters.");
@@ -72,8 +76,9 @@ function readyCard() {
 		h("h2", { class: "section-title" }, r.ok ? "Ready to train" : "Before you train"),
 		h("ul", { class: "checklist" }, r.checks.map(([ok, good, todo, tab]) => h("li", { class: ok ? "ok" : "todo" },
 			icon(ok ? "check-circle" : "x-circle"),
-			!ok && tab ? h("button", { type: "button", class: "link-btn", onclick: () => app.showTab(tab) }, todo) : h("span", {}, ok ? good : todo)))),
+			!ok && tab ? h("button", { type: "button", class: "link-btn", onclick: () => (tab === "model" ? modelDialog() : app.showTab(tab)) }, todo) : h("span", {}, ok ? good : todo)))),
 		r.warnings.length ? h("ul", { class: "warnings" }, r.warnings.map((w) => h("li", {}, icon("alert"), h("span", {}, w)))) : null,
+		trainingChoices(renderTrain),
 		start,
 		job ? h("p", { class: "faint small" }, job.kind === "train" && job.project_id === S.pid
 			? "Training is in progress."
@@ -126,7 +131,7 @@ export function renderTrain() {
 				h("div", { class: "run-list" }, S.runs.map(runItem)),
 			) : null,
 		),
-		S.run ? detail : emptyState("flask", "No runs yet", "When your examples are ready, start training. You'll see the loss fall live, then scores on examples the model never saw."),
+		S.run ? detail : emptyState("flask", "No runs yet", "When your examples are ready, start training. You'll see its progress here, then test it on examples it never saw."),
 	));
 	if (S.run) renderRunDetail(detail);
 }

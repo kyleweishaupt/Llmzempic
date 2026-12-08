@@ -1,21 +1,24 @@
 import { api } from "./api.js";
 import { $, button, callout, emptyState, field, h, mount } from "./dom.js";
 import { toast, toastError } from "./feedback.js";
-import { bytes, pct, shortModel, when } from "./format.js";
+import { bytes } from "./format.js";
+import { jsonBlock } from "./json-view.js";
 import { loadRuns, selectRun } from "./project.js";
-import { statePill } from "./run-view.js";
+import { monitorCard } from "./monitor.js";
+import { runSelect, statePill } from "./run-view.js";
+import { fromSchema, sample } from "./schema-model.js";
 import { S, activeJob, app, hardware } from "./state.js";
 
 const GGUF = {
 	q8_0: ["Q8_0", "Near-lossless, about 1 byte per parameter. Recommended."],
 	q5_k_m: ["Q5_K_M", "Smaller, very close to Q8 quality."],
-	q4_k_m: ["Q4_K_M", "Smallest and fastest on CPU."],
+	q4_k_m: ["Q4_K_M", "Smallest and fastest on CPU. A few answers can differ from the app's own."],
 	f16: ["F16", "Full precision, largest file."],
 	bf16: ["BF16", "Full precision, largest file."],
 	none: ["No GGUF", "Adapter and client files only."],
 };
 
-const SNIPPETS = [["php", "PHP"], ["csharp", "C#"], ["python", "Python"], ["llama_server", "llama-server"], ["curl", "Decisions API"]];
+const SNIPPETS = [["php", "PHP"], ["csharp", "C#"], ["python", "Python"], ["llama_server", "HTTP"], ["ollama", "Ollama"], ["curl", "Decisions API (optional)"]];
 
 async function startExport(opts, btn) {
 	btn.disabled = true;
@@ -47,7 +50,8 @@ function optionsCard(run) {
 	const name = h("input", { type: "text", class: "code", value: run.model_name, spellcheck: "false" });
 	const keep = h("input", { type: "checkbox" });
 	const canOllama = Boolean(hw && hw.ollama);
-	const ollama = h("input", { type: "checkbox", checked: canOllama, disabled: !canOllama });
+	// The generated decision clients read llama-server, so registering with Ollama is opt-in for those runs.
+	const ollama = h("input", { type: "checkbox", checked: canOllama && run.answer_mode !== "decisions", disabled: !canOllama });
 	const go = button("Export", { icon: "box", kind: "primary", size: "lg", disabled: Boolean(job) });
 	go.addEventListener("click", () => startExport({ gguf, ollama_name: name.value.trim(), keep_merged: keep.checked, ollama: ollama.checked }, go));
 	return h("section", { class: "card card-pad stack-lg" },
@@ -103,24 +107,55 @@ async function openFolder() {
 	}
 }
 
-async function renderSnippets(box) {
-	if (!S.snippets) {
+function copyButton(text) {
+	return button("Copy", { icon: "copy", kind: "ghost", size: "sm", onclick: async () => {
 		try {
-			S.snippets = (await api(`/projects/${S.pid}/runs/${S.runId}/snippets`)).snippets;
+			await navigator.clipboard.writeText(text);
+			toast("Copied");
+		} catch (e) {
+			toastError(e);
+		}
+	} });
+}
+
+async function renderGuide(box, run) {
+	if (!S.guide) {
+		try {
+			S.guide = await api(`/projects/${S.pid}/runs/${S.runId}/snippets`);
 		} catch (e) {
 			mount(box, callout("bad", "alert-circle", e.message));
 			return;
 		}
 	}
-	const tabs = SNIPPETS.filter(([k]) => k in S.snippets);
-	if (!(S.snippetTab in S.snippets)) S.snippetTab = tabs[0][0];
-	const code = S.snippets[S.snippetTab] || "";
+	const guide = S.guide;
+	const tabs = SNIPPETS.filter(([k]) => k in guide.snippets);
+	if (!(S.snippetTab in guide.snippets)) S.snippetTab = tabs[0][0];
+	const code = guide.snippets[S.snippetTab] || "";
+	const answer = fromSchema(guide.schema);
+	const sets = Object.values(run.datasets || {}).map((d) => d.name);
+	const exported = run.export && run.export.state === "completed";
 	mount(box,
+		h("p", { class: "muted" }, "Nothing from Llmzempic has to run beside the model. Start llama.cpp's server from the export folder",
+			run.input_kind === "image" ? " with the image encoder" : "", ", then call a client."),
+		exported ? null : callout("info", "info", "Export this run to get the model file the command names."),
+		guide.note ? callout("warn", "alert", guide.note) : null,
+		h("div", { class: "stack" },
+			h("div", { class: "spread" }, h("h3", { class: "field-label" }, "Start the server"), copyButton(guide.serve)),
+			h("pre", { class: "code-block" }, guide.serve),
+		),
+		h("div", { class: "stack" },
+			h("h3", { class: "field-label" }, "What your app receives"),
+			answer.ok ? jsonBlock(sample(answer.root, Object.fromEntries(S.datasets.map((d) => [d.id, d.name])))) : null,
+			h("p", { class: "muted small" },
+				guide.confidence ? "Plus a confidence from 0 to 1 for each answer. " : "Every answer has this shape. ",
+				sets.length ? `Data set fields only answer with values from ${sets.join(" and ")}. ` : "",
+				"If the server can't answer, the client raises ", h("code", {}, guide.errors[S.snippetTab] || guide.errors.python), "."),
+		),
 		h("div", { class: "spread" },
 			h("div", { class: "tabs", role: "tablist" }, tabs.map(([k, label]) => h("button", {
-				type: "button", role: "tab", "aria-selected": String(k === S.snippetTab), onclick: () => { S.snippetTab = k; renderSnippets(box); },
+				type: "button", role: "tab", "aria-selected": String(k === S.snippetTab), onclick: () => { S.snippetTab = k; renderGuide(box, run); },
 			}, label))),
-			button("Copy", { icon: "copy", kind: "ghost", size: "sm", onclick: async () => { await navigator.clipboard.writeText(code); toast("Copied"); } }),
+			copyButton(code),
 		),
 		h("pre", { class: "code-block nowrap snippet" }, code),
 	);
@@ -139,24 +174,10 @@ export function renderExport() {
 		return;
 	}
 	const run = S.run;
-	const select = h("select", { "aria-label": "Run to export" }, completed.map((r) => h("option", { value: r.id, selected: r.id === S.runId },
-		`${when(r.created) || r.id}, ${shortModel(r.base_model)}, ${r.metrics && r.metrics.decisions
-			? `accuracy ${pct(r.metrics.decisions.accuracy)}` : `exact match ${pct(r.metrics && r.metrics.exact_match)}`}`)));
-	select.addEventListener("change", async () => {
-		try { await selectRun(select.value); } catch (e) { toastError(e); }
-		renderExport();
-	});
-	const snippetBox = h("div", { class: "stack" });
-	const sets = Object.values(run.datasets || {}).map((d) => d.name);
-	const serve = run.input_kind === "image"
-		? "Serve the GGUF and its image encoder (the mmproj file) with Ollama or llama.cpp's llama-server, then send each image with the request."
-		: "Serve the GGUF with Ollama or llama.cpp's llama-server, then call it over HTTP.";
-	const guarantee = sets.length
-		? ` The clients call llama-server started with grammar.gbnf, so data set fields only answer with values from ${sets.join(" and ")}. Ollama can't enforce lists that long; with it, turn on the clients' value check, which raises an error naming any value that isn't on its list.`
-		: " The clients pass the schema so the server constrains output to valid JSON.";
+	const guideBox = h("div", { class: "stack" });
 	mount(pane, h("div", { class: "export-grid" },
 		h("div", { class: "stack-lg" },
-			field("Run", select),
+			completed.length > 1 ? field("Run", runSelect(renderExport)) : null,
 			optionsCard(run),
 			statusCard(run),
 		),
@@ -164,10 +185,10 @@ export function renderExport() {
 			filesCard(run),
 			h("section", { class: "stack" },
 				h("h2", { class: "section-title" }, "Use it from your code"),
-				h("p", { class: "muted" }, serve + guarantee),
-				snippetBox,
+				guideBox,
 			),
+			run.monitored ? monitorCard(run) : null,
 		),
 	));
-	renderSnippets(snippetBox);
+	renderGuide(guideBox, run);
 }

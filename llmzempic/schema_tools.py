@@ -188,13 +188,44 @@ TEMPLATES = [
 		"id": "classification",
 		"name": "Classification",
 		"description": "Sort text into exactly one category.",
+		"answer_mode": "decisions",
 		"instructions": "Classify the text into exactly one category.",
 		"schema": {
 			"type": "object",
 			"properties": {
-				"label": {"type": "string", "enum": ["billing", "technical", "account", "other"]},
+				"label": {"type": "string", "enum": ["billing", "technical", "account", "other"], "description": "Which category fits the text?"},
 			},
 			"required": ["label"],
+			"additionalProperties": False,
+		},
+	},
+	{
+		"id": "yes-no",
+		"name": "Yes / no check",
+		"description": "Answer one yes-or-no question about each text.",
+		"answer_mode": "decisions",
+		"instructions": "Answer the question about the message.",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"is_complaint": {"type": "boolean", "description": "Is the customer complaining?"},
+			},
+			"required": ["is_complaint"],
+			"additionalProperties": False,
+		},
+	},
+	{
+		"id": "rating",
+		"name": "Rating",
+		"description": "Place each text on a scale you define.",
+		"answer_mode": "decisions",
+		"instructions": "Rate the message.",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"urgency": {"type": "string", "enum": ["low", "medium", "high"], "x-score": True, "description": "How urgent is the message?"},
+			},
+			"required": ["urgency"],
 			"additionalProperties": False,
 		},
 	},
@@ -202,6 +233,7 @@ TEMPLATES = [
 		"id": "multilabel",
 		"name": "Tagging",
 		"description": "Assign every tag that applies.",
+		"answer_mode": "json",
 		"instructions": "Assign every tag that applies to the text.",
 		"schema": {
 			"type": "object",
@@ -219,6 +251,7 @@ TEMPLATES = [
 		"id": "extraction",
 		"name": "Field extraction",
 		"description": "Pull named fields out of a document.",
+		"answer_mode": "json",
 		"instructions": "Extract the requested fields from the document. Use null when a field is not present.",
 		"schema": {
 			"type": "object",
@@ -236,6 +269,7 @@ TEMPLATES = [
 		"id": "file-analysis",
 		"name": "File analysis report",
 		"description": "Type, summary and a list of issues.",
+		"answer_mode": "json",
 		"instructions": "Analyze the file contents and report its type, a short summary and any problems found.",
 		"schema": {
 			"type": "object",
@@ -263,6 +297,7 @@ TEMPLATES = [
 		"id": "sentiment",
 		"name": "Sentiment with score",
 		"description": "Positive, neutral or negative, rated 1 to 5.",
+		"answer_mode": "json",
 		"instructions": "Rate the sentiment of the text.",
 		"schema": {
 			"type": "object",
@@ -279,11 +314,12 @@ TEMPLATES = [
 		"name": "Image yes/no check",
 		"description": "Does the picture show the thing you care about?",
 		"input_kind": "image",
+		"answer_mode": "decisions",
 		"instructions": "Decide whether the image shows or contains a hot dog.",
 		"schema": {
 			"type": "object",
 			"properties": {
-				"hot_dog": {"type": "boolean", "description": "true when the image shows or contains a hot dog"},
+				"hot_dog": {"type": "boolean", "description": "Does the image show or contain a hot dog?"},
 			},
 			"required": ["hot_dog"],
 			"additionalProperties": False,
@@ -294,13 +330,32 @@ TEMPLATES = [
 		"name": "Image classification",
 		"description": "Sort pictures into exactly one category.",
 		"input_kind": "image",
+		"answer_mode": "decisions",
 		"instructions": "Classify what the image mainly shows into exactly one category.",
 		"schema": {
 			"type": "object",
 			"properties": {
-				"label": {"type": "string", "enum": ["food", "person", "animal", "other"]},
+				"label": {"type": "string", "enum": ["food", "person", "animal", "other"], "description": "What does the image mainly show?"},
 			},
 			"required": ["label"],
+			"additionalProperties": False,
+		},
+	},
+	{
+		"id": "image-fields",
+		"name": "Fields from a photo",
+		"description": "Read named fields from a receipt, label or screenshot.",
+		"input_kind": "image",
+		"answer_mode": "json",
+		"instructions": "Read the requested fields from the image. Use null when a field isn't visible.",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"vendor": {"type": ["string", "null"]},
+				"date": {"type": ["string", "null"], "description": "YYYY-MM-DD"},
+				"total": {"type": ["number", "null"]},
+			},
+			"required": ["vendor", "date", "total"],
 			"additionalProperties": False,
 		},
 	},

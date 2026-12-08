@@ -56,7 +56,8 @@ def problems(client, pid):
 
 
 def make_project(client):
-	res = client.post("/api/projects", json={"name": "Ticket Router", "template": "classification"})
+	# No starting point: a JSON project. Classification, named, now starts as a decision model.
+	res = client.post("/api/projects", json={"name": "Ticket Router"})
 	assert res.status_code == 200
 	return res.json()["id"]
 
@@ -159,7 +160,7 @@ def test_project_flow_to_training_and_export(env):
 	assert options["gguf"] == "q4_k_m" and options["ollama_name"] == "ticket-router"
 
 	snippets = client.get(f"/api/projects/{pid}/runs/{run_id}/snippets").json()
-	assert set(snippets["snippets"]) == {"php", "csharp", "python", "llama_server"}
+	assert set(snippets["snippets"]) == {"php", "csharp", "python", "llama_server", "ollama"}
 
 	assert client.delete(f"/api/projects/{pid}/runs/{run_id}").status_code == 200
 	assert client.get(f"/api/projects/{pid}/runs/{run_id}").status_code == 404

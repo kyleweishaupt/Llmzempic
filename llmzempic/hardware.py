@@ -130,22 +130,23 @@ def estimate_memory_gb(params_b, four_bit):
 
 
 def model_fit(params_b, hw):
-	"""Return (fit, detail) where fit is good | tight | slow | too-big."""
+	"""Return (fit, detail, memory in GB) where fit is good | tight | slow | too-big. The memory is what
+	training needs on this machine: video memory with a GPU (4-bit when 16-bit doesn't fit), RAM without."""
 	if hw["device"] == "cuda":
 		vram = hw["vram_gb"]
 		full = estimate_memory_gb(params_b, False)
 		quant = estimate_memory_gb(params_b, True)
 		if full <= vram * 0.85:
-			return "good", f"~{full} GB VRAM"
+			return "good", f"~{full} GB VRAM", full
 		if hw["can_4bit"] and quant <= vram * 0.9:
-			return "good", f"~{quant} GB VRAM (4-bit)"
+			return "good", f"~{quant} GB VRAM (4-bit)", quant
 		if quant <= vram:
-			return "tight", f"~{quant} GB VRAM (needs 4-bit)"
-		return "too-big", f"needs ~{quant} GB VRAM"
+			return "tight", f"~{quant} GB VRAM (needs 4-bit)", quant
+		return "too-big", f"needs ~{quant} GB VRAM", quant
 	ram = hw.get("ram_gb") or 8
 	need = round(params_b * 4.5 + 2, 1)
 	if need > ram:
-		return "too-big", f"needs ~{need} GB RAM on CPU"
+		return "too-big", f"needs ~{need} GB RAM on CPU", need
 	if params_b <= 0.6:
-		return "slow", "CPU training: minutes to hours"
-	return "slow", "CPU training is very slow; use a GPU"
+		return "slow", "CPU training: minutes to hours", need
+	return "slow", "CPU training is very slow; use a GPU", need

@@ -12,7 +12,7 @@ from llmzempic.datasets import Library, run_resolver
 from llmzempic.exporter import context_size, modelfile_text, write_deploy_files, write_value_files
 from llmzempic.fileio import write_jsonl
 from llmzempic.refs import prompt_schema
-from llmzempic.snippets import all_snippets, csharp_client, pascal, snake
+from llmzempic.snippets import all_snippets, csharp_client, ollama_clients, pascal, snake
 
 SCHEMA = {
 	"type": "object",
@@ -55,27 +55,55 @@ def test_csharp_client_generates_typed_result():
 	assert code.count("{") == code.count("}")
 
 
-def test_snippets_embed_schema_and_model_name():
-	snippets = all_snippets("file-checker", SCHEMA, SPEC["system_prompt"], "file-checker-q8_0.gguf", 8192)
-	assert "'model' => 'file-checker'" in snippets["php"]
-	assert json.dumps(SCHEMA, indent=4) in snippets["php"]
-	assert "llama-server -m file-checker-q8_0.gguf --port 8080 -c 8192" in snippets["llama_server"]
+def test_snippets_embed_schema_and_serve_command():
+	# Spec: every extraction client calls llama-server; the Ollama ones are the second option.
+	snippets = all_snippets("file-checker", SCHEMA, SPEC["system_prompt"], "file-checker-q8_0.gguf", 8192, max_tokens=300)
+	serve = "llama-server -m file-checker-q8_0.gguf --port 8080 -c 8192"
+	assert serve in snippets["php"] and serve in snippets["llama_server"]
+	assert json.dumps(SCHEMA, indent=4) in snippets["php"] and "'response_format'" in snippets["php"]
+	assert "int $maxTokens = 300" in snippets["php"] and "int maxTokens = 300" in snippets["csharp"]
+	assert "ollama create file-checker -f Modelfile" in snippets["ollama"]
 	namespace = {}
 	exec(compile(snippets["python"].replace('if __name__ == "__main__":', "if False:"), "client.py", "exec"), namespace)
 	assert namespace["SCHEMA"] == SCHEMA
+	assert "'model' => 'file-checker'" in ollama_clients("file-checker", SCHEMA)["php"]
 
 
 def test_vision_snippets_send_the_image():
 	snippets = all_snippets("hot-dog", SCHEMA, "SYS", "hot-dog-q8_0.gguf", 8192, vision=True, mmproj_file="mmproj-hot-dog-f16.gguf", image_tokens=256)
 	assert "function hot_dog(string $imagePath, string $text = ''" in snippets["php"]
-	assert "'images' => [base64_encode($image)]" in snippets["php"]
-	assert "RunAsync(string imagePath" in snippets["csharp"] and '["images"] = new JsonArray(image)' in snippets["csharp"]
+	assert "'type' => 'image_url'" in snippets["php"]
+	assert "RunAsync(string imagePath" in snippets["csharp"] and '["type"] = "image_url"' in snippets["csharp"]
 	assert snippets["csharp"].count("{") == snippets["csharp"].count("}")
 	assert "--mmproj mmproj-hot-dog-f16.gguf --image-max-tokens 256" in snippets["llama_server"]
 	assert '"image_url"' in snippets["llama_server"]
 	namespace = {}
 	exec(compile(snippets["python"].replace('if __name__ == "__main__":', "if False:"), "client.py", "exec"), namespace)
-	assert list(inspect.signature(namespace["hot_dog"]).parameters) == ["image_path", "text", "host"]
+	assert list(inspect.signature(namespace["hot_dog"]).parameters) == ["image_path", "text", "host", "max_tokens"]
+	ollama = ollama_clients("hot-dog", SCHEMA, vision=True)
+	assert "'images' => [base64_encode($image)]" in ollama["php"] and '["images"] = new JsonArray(image)' in ollama["csharp"]
+
+
+def test_python_client_names_a_cut_off_reply(tmp_path, monkeypatch):
+	write_deploy_files(tmp_path, SPEC, "file-checker", "file-checker-q8_0.gguf", 4096, {"json_valid": 1.0, "schema_valid": 1.0, "exact_match": 0.5, "count": 4, "max_answer_tokens": 77})
+	client = load_client(tmp_path / "integration" / "file_checker_client.py")
+	replies, sent = [], []
+
+	def reply(request, timeout):
+		sent.append(json.loads(request.data))
+		return io.BytesIO(json.dumps({"choices": [replies.pop(0)]}).encode())
+
+	monkeypatch.setattr(client.urllib.request, "urlopen", reply)
+	replies.append({"finish_reason": "stop", "message": {"content": '{"file_type": "log", "issues": []}'}})
+	assert client.file_checker("Text") == {"file_type": "log", "issues": []}
+	assert sent[0]["max_tokens"] == 77 and sent[0]["response_format"]["json_schema"]["schema"] == SCHEMA
+	replies.append({"finish_reason": "length", "message": {"content": '{"file_type": "lo'}})
+	with pytest.raises(client.ModelReplyError, match="cut off at 77 tokens"):
+		client.file_checker("Text")
+	replies.append({"finish_reason": "stop", "message": {"content": "a poem"}})
+	with pytest.raises(client.ModelReplyError, match="not valid JSON"):
+		client.file_checker("Text")
+	assert (tmp_path / "integration" / "ollama" / "client.php").exists()
 
 
 def test_modelfile_escapes_triple_quotes():
@@ -132,6 +160,16 @@ def test_write_deploy_files(tmp_path):
 	request = json.loads((tmp_path / "integration" / "llama-server-request.json").read_text(encoding="utf-8"))
 	assert request["messages"][0]["content"] == SPEC["system_prompt"]
 	assert request["response_format"]["json_schema"]["schema"] == SCHEMA
+
+
+def test_exported_files_keep_the_prompt_byte_for_byte(tmp_path):
+	# Windows would write CRLF: the PHP and C# clients embed the prompt verbatim, and the model was trained on "\n".
+	write_deploy_files(tmp_path, SPEC, "file-checker", "file-checker-q8_0.gguf", 4096, None)
+	prompt = SPEC["system_prompt"].encode()
+	assert (tmp_path / "system_prompt.txt").read_bytes() == prompt
+	for name in ("integration/client.php", "integration/FileCheckerClient.cs", "integration/ollama/client.php", "Modelfile"):
+		assert b"\r" not in (tmp_path / name).read_bytes(), name
+	assert prompt in (tmp_path / "integration" / "client.php").read_bytes()
 
 
 CODES = {"type": "string", "x-dataset": "codes"}
@@ -247,3 +285,29 @@ def test_csharp_client_with_values_builds(tmp_path):
 	)
 	result = subprocess.run(["dotnet", "build", str(project), "-v", "q", "--nologo"], capture_output=True, text=True, timeout=300)
 	assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-2000:]
+
+
+@pytest.mark.skipif(not shutil.which("php"), reason="php is not installed")
+def test_php_extraction_clients_lint(tmp_path):
+	for vision in (False, True):
+		client = tmp_path / f"client-{vision}.php"
+		client.write_text(all_snippets("file-checker", SCHEMA, SPEC["system_prompt"], "m.gguf", 4096, vision=vision)["php"], encoding="utf-8")
+		result = subprocess.run(["php", "-l", str(client)], capture_output=True, text=True, timeout=60)
+		assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(not shutil.which("dotnet"), reason="dotnet is not installed")
+def test_csharp_extraction_clients_build(tmp_path):
+	sdks = subprocess.run(["dotnet", "--list-sdks"], capture_output=True, text=True, timeout=60).stdout.split()
+	major = max(int(v.split(".")[0]) for v in sdks if re.match(r"\d+\.\d+\.\d+$", v))
+	for vision in (False, True):
+		project = tmp_path / f"cs-{vision}"
+		project.mkdir()
+		(project / "Client.cs").write_text(all_snippets("file-checker", SCHEMA, SPEC["system_prompt"], "m.gguf", 4096, vision=vision)["csharp"], encoding="utf-8")
+		(project / "Check.csproj").write_text(
+			f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net{major}.0</TargetFramework>'
+			"<Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup></Project>",
+			encoding="utf-8",
+		)
+		result = subprocess.run(["dotnet", "build", str(project), "-v", "q", "--nologo"], capture_output=True, text=True, timeout=300)
+		assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-2000:]

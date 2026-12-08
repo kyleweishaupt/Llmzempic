@@ -589,10 +589,7 @@ def predict_items(reader, spec, calibration, rows, name, images_dir=None):
 	for row in rows:
 		text = row["input"]
 		response = served.answer(text, questions, image=row_image(row, images_dir))
-		value = {}
-		for q, a in zip(questions, response["answers"]):
-			probs = [a["probability"], 1 - a["probability"]] if q["type"] == "predicate" else list(a["probabilities"].values())
-			value[q["name"]] = decisions.predicted_value(q, probs)
+		value = response["output"]
 		items.append({
 			"input": text,
 			"image": row.get("image"),

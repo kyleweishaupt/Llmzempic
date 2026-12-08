@@ -178,6 +178,13 @@ input.code {
 	tab-size: 2;
 }
 
+input[type="range"] {
+	width: 100%;
+	border-radius: var(--r-full);
+	accent-color: var(--accent);
+	cursor: pointer;
+}
+
 input[type="checkbox"],
 input[type="radio"] {
 	width: 16px;

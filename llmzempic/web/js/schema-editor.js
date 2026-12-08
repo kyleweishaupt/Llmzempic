@@ -1,11 +1,17 @@
-import { $, $$, button, h, icon, menu, mount, preserveFocus, toggleSwitch } from "./dom.js";
+import { $, $$, button, h, icon, menu, mount, pill, preserveFocus, seg, toggleSwitch } from "./dom.js";
 import { ITEM_KINDS, KINDS, changeKind, newNode, problems, toSchema } from "./schema-model.js";
 import { S } from "./state.js";
 
+const QUESTION_KINDS = ["choice", "boolean"];
+const SCORE_KEY = "x-score";
+
 // Visual editor for a schema tree (see schema-model.js). Calls onChange(schema) after every edit
-// that leaves the tree valid; invalid edits are highlighted and not emitted.
-export function schemaEditor(root, onChange) {
+// that leaves the tree valid; invalid edits are highlighted and not emitted. decide: the fields are a
+// decision model's questions, so only option lists and yes / no are offered and each is described by
+// its question.
+export function schemaEditor(root, onChange, { decide = false } = {}) {
 	const el = h("div", { class: "schema-editor" });
+	const kinds = decide ? KINDS.filter(([v]) => QUESTION_KINDS.includes(v)) : KINDS;
 	let issues = problems(root);
 	let drag = null;
 
@@ -129,14 +135,16 @@ export function schemaEditor(root, onChange) {
 			"data-focus": `${node.id}:name`, "aria-label": "Field name",
 		});
 		name.addEventListener("input", () => { node.name = name.value.trim(); commit(false); });
-		const kind = h("select", { class: "field-kind", "aria-label": "Field type" }, KINDS.map(([v, label]) => h("option", { value: v, selected: v === node.kind }, label)));
+		// A field of a type that isn't offered (a number in a decision project) still shows as what it is.
+		const offered = kinds.some(([v]) => v === node.kind) ? kinds : [...kinds, KINDS.find(([v]) => v === node.kind)];
+		const kind = h("select", { class: "field-kind", "aria-label": decide ? "Answer type" : "Field type" }, offered.map(([v, label]) => h("option", { value: v, selected: v === node.kind }, label)));
 		kind.addEventListener("change", () => {
 			siblings[index] = changeKind(node, kind.value);
 			commit(true);
 		});
 		const desc = h("input", {
-			type: "text", class: "field-desc", value: node.description, placeholder: "Describe it for the model (optional)",
-			"data-focus": `${node.id}:desc`, "aria-label": "Description",
+			type: "text", class: "field-desc", value: node.description, placeholder: decide ? "The question, e.g. What does the customer want?" : "Describe it for the model (optional)",
+			"data-focus": `${node.id}:desc`, "aria-label": decide ? "Question" : "Description",
 		});
 		desc.addEventListener("input", () => { node.description = desc.value; commit(false); });
 		const grip = h("span", { class: "grip", title: "Drag to reorder" }, icon("grip"));
@@ -148,20 +156,31 @@ export function schemaEditor(root, onChange) {
 				h("span", { class: "kind-badge", title: (KINDS.find(([v]) => v === node.kind) || [])[1] }, icon(kindIcon)),
 				name,
 				kind,
+				decide && !QUESTION_KINDS.includes(node.kind) ? pill("Not a question", "bad", { iconName: "alert" }) : null,
 				menu(button(null, { icon: "more", kind: "ghost", size: "sm", title: "Field actions" }), [
 					{ label: "Move up", icon: "arrow-up", disabled: index === 0, onclick: () => move(siblings, index, index - 1) },
 					{ label: "Move down", icon: "arrow-down", disabled: index === siblings.length - 1, onclick: () => move(siblings, index, index + 1) },
 					"-",
-					{ label: "Delete field", icon: "trash", danger: true, onclick: () => { siblings.splice(index, 1); commit(true); } },
+					{ label: decide ? "Delete question" : "Delete field", icon: "trash", danger: true, onclick: () => { siblings.splice(index, 1); commit(true); } },
 				]),
 			),
 			h("div", { class: "field-body" },
 				kindSpecific(node),
-				h("div", { class: "field-foot" },
-					desc,
-					toggleSwitch("Required", node.required, (v) => { node.required = v; commit(false); }, { title: "The model must always include this field" }),
-					toggleSwitch("Can be empty", node.nullable, (v) => { node.nullable = v; commit(false); }, { title: "Allow null when the input doesn't contain it" }),
-				),
+				decide
+					? h("div", { class: "field-foot" },
+						desc,
+						// An ordered score reads the options as levels, lowest first, and also reports where between them the answer falls.
+						node.kind === "choice" ? seg([["choice", "Choice"], ["score", "Ordered score"]], node.extra[SCORE_KEY] ? "score" : "choice", (v) => {
+							if (v === "score") node.extra[SCORE_KEY] = true;
+							else delete node.extra[SCORE_KEY];
+							commit(true);
+						}, { label: `${node.name || "Question"} answer type` }) : null,
+					)
+					: h("div", { class: "field-foot" },
+						desc,
+						toggleSwitch("Required", node.required, (v) => { node.required = v; commit(false); }, { title: "The model must always include this field" }),
+						toggleSwitch("Can be empty", node.nullable, (v) => { node.nullable = v; commit(false); }, { title: "Allow null when the input doesn't contain it" }),
+					),
 				h("div", { class: "field-msg", hidden: true }),
 			),
 		);
@@ -203,7 +222,7 @@ export function schemaEditor(root, onChange) {
 
 	function fieldList(parent) {
 		const add = () => {
-			const node = newNode("text");
+			const node = newNode(decide ? "choice" : "text");
 			parent.fields.push(node);
 			commit(true);
 			const input = $(`[data-focus="${node.id}:name"]`, el);
@@ -212,9 +231,11 @@ export function schemaEditor(root, onChange) {
 		return h("div", { class: parent === root ? "field-list" : "field-list nested" },
 			parent.fields.map((f, i) => fieldRow(f, parent, i)),
 			parent === root && !parent.fields.length
-				? h("div", { class: "fields-empty" }, "No fields yet. The model's answer is a JSON object with the fields you add here.")
+				? h("div", { class: "fields-empty" }, decide
+					? "No questions yet. Add one, give it options or make it yes / no, and write the question."
+					: "No fields yet. The model's answer is a JSON object with the fields you add here.")
 				: null,
-			button(parent === root ? "Add field" : "Add nested field", { icon: "plus", kind: parent === root ? "secondary" : "ghost", size: "sm", onclick: add, cls: "add-field" }),
+			button(parent !== root ? "Add nested field" : decide ? "Add question" : "Add field", { icon: "plus", kind: parent === root ? "secondary" : "ghost", size: "sm", onclick: add, cls: "add-field" }),
 		);
 	}
 

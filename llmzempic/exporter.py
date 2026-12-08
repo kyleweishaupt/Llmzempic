@@ -26,11 +26,12 @@ from pathlib import Path
 
 from . import decisions, vision
 from .datasets import run_resolver
-from .decision_snippets import all_decision_snippets, request_body, vllm_client
-from .fileio import read_json, read_jsonl, write_json
+from .decision_contract import client_parts
+from .decision_export import copy_decision_model, write_decision_files
+from .fileio import read_json, read_jsonl, write_json, write_text
 from .grammar import values_grammar
 from .refs import export_contract, referenced_ids
-from .snippets import all_snippets, llama_server_request, pascal, snake
+from .snippets import all_snippets, llama_server_command, llama_server_request, ollama_clients, pascal, snake
 
 LLAMA_CPP_REPO = "ggml-org/llama.cpp"
 LLAMA_CPP_CHECK_DAYS = 7
@@ -97,42 +98,47 @@ def readme_text(spec, name, gguf_file, ctx, metrics, mmproj_file=None, image_tok
 	model_line = f"`{gguf_file}`" if gguf_file else "(no GGUF exported)"
 	if mmproj_file:
 		model_line += f", image encoder: `{mmproj_file}`"
-	server_images = ""
-	if mmproj_file:
-		server_images = f" --mmproj {mmproj_file}" + (f" --image-max-tokens {image_tokens}" if image_tokens else "")
+	serve = llama_server_command(gguf_file, ctx, mmproj_file, image_tokens, bool(refs))
 	inputs = (
 		"the image base64-encoded in the user message's `images` list (text in `content` is optional)"
 		if mmproj_file else "the input as a user message"
 	)
-	return f"""# {spec['project_name']}
-
-Fine-tuned from `{spec['base_model']}` with Llmzempic. Model file: {model_line}.
-{quality}
-## Run with Ollama (Windows, Linux, macOS)
+	ollama = "" if refs else f"""
+## Ollama instead
 
 ```
 ollama create {name} -f Modelfile
 ```
 
-Then call `POST http://localhost:11434/api/chat` with `"model": "{name}"`, {inputs},
-`"format"` set to the contents of `schema.json` and `"stream": false`. The instructions
-and schema are already baked into the model's system prompt. Clients: `integration/`.
+Clients that call Ollama are in `integration/ollama/`. They send {inputs} to
+`POST http://localhost:11434/api/chat` with `"format"` set to the contents of `schema.json`. Ollama shortens
+an input that is longer than the context window without saying so; llama-server refuses it.
+"""
+	return f"""# {spec['project_name']}
 
-## Run with llama.cpp's server
+Fine-tuned from `{spec['base_model']}` with Llmzempic. Model file: {model_line}.
+{quality}
+## Use it from your code
+
+Nothing from Llmzempic needs to run. Start llama.cpp's server from this folder:
 
 ```
-llama-server -m {gguf_file or 'model.gguf'}{server_images}{" --grammar-file grammar.gbnf" if refs else ""} --port 8080 -c {ctx}
+{serve}
 ```
 
-POST `integration/llama-server-request.json` to `http://localhost:8080/v1/chat/completions`.
-llama-server has no Modelfile, so always send `system_prompt.txt` as the system message.
+Then call a client from `integration/`: `client.php`, `{pascal(name)}Client.cs` or `{snake(name)}_client.py`. Each sends
+the system prompt the model was trained with and {"relies on `grammar.gbnf`" if refs else "the output schema"}, so every answer has the
+shape of `schema.json`. A reply that is cut off, an input that doesn't fit the context window and a server that
+isn't running all raise `ModelReplyError` (PHP: `ModelReplyException`, C#: `{pascal(name)}Client.ReplyException`).
 
+`integration/llama-server-request.json` is the same request for `POST http://localhost:8080/v1/chat/completions`
+from any other language.
+{ollama}
 ## In-process (C# LLamaSharp, Python llama-cpp-python, ...)
 
 Load the GGUF{" with the mmproj image encoder (llama.cpp's mtmd API)" if mmproj_file else ""}, send `system_prompt.txt` as the
 system message and the input as the user message using the model's chat template, and constrain sampling to `schema.json` (or `grammar.gbnf`, when
-present) with your binding's grammar / JSON-schema support. For a desktop app, shipping
-llama-server next to it and calling it over localhost is often the simplest reliable option.
+present) with your binding's grammar / JSON-schema support.
 {data_set_notes(refs) if refs else ""}"""
 
 
@@ -205,7 +211,7 @@ def unpack_llama_cpp(archive, dest, tag):
 				target.parent.mkdir(parents=True, exist_ok=True)
 				with z.open(member) as src, open(target, "wb") as out:
 					shutil.copyfileobj(src, out)
-	(staging / "VERSION").write_text(tag, encoding="utf-8")
+	write_text(staging / "VERSION", tag)
 	# The replaced release stays as llama.cpp.previous, for exports the new one fails on.
 	previous = dest.with_name(dest.name + ".previous")
 	shutil.rmtree(previous, ignore_errors=True)
@@ -293,187 +299,37 @@ def write_grammar(llama_dir, export_dir):
 	if result.returncode != 0 or not result.stdout.strip():
 		log(f"Could not build grammar.gbnf: {result.stderr.strip()[:500]}")
 		return False
-	(export_dir / "grammar.gbnf").write_text(result.stdout, encoding="utf-8")
+	write_text(export_dir / "grammar.gbnf", result.stdout)
 	return True
 
 
-def decision_readme(spec, name, gguf_file, metrics, contract, mmproj_file=None):
-	report = (metrics or {}).get("decisions") or {}
-	lines = [
-		f"# {name}: decision model",
-		"",
-		f"Fine-tuned by Llmzempic from `{spec['base_model']}` to answer typed questions with calibrated probabilities:",
-		"",
-	]
-	for q in spec["questions"]:
-		options = "yes / no" if q["type"] == "predicate" else ", ".join(q["options"])
-		lines.append(f"- `{q['name']}` ({q['type']}): {options}")
-	if report:
-		lines += ["", f"Held-out accuracy {report['accuracy']:.0%}, expected calibration error {report['after_calibration']['ece']:.3f} "
-			f"(temperature {report['temperature']})."]
-	lines += [
-		"",
-		"## Decisions API",
-		"",
-		"This folder has the LoRA adapter (`adapter/`) and calibration, so it serves on any machine that can download",
-		f"`{spec['base_model']}`:",
-		"",
-		"```",
-		'llmzempic serve --run "<this folder>"',
-		"curl http://localhost:7871/v1/decisions -H \"Content-Type: application/json\" -d @integration/decisions-request.json",
-		"```",
-		"",
-		"The input is read once and every question continues from it: no text is generated, so answers cost input tokens",
-		"only. Leave `questions` out to ask all of them, or name one and leave out the rest of its definition.",
-		'`"min_confidence": "auto"` refuses answers below each question\'s threshold for 90% held-out accuracy',
-		"(`target_accuracy` sets another). Clients for Python, PHP and C# are in `integration/`.",
-	]
-	if contract.get("prompt_template"):
-		lines += [
-			"",
-			"## vLLM",
-			"",
-			f"`integration/{snake(name)}_vllm.py` reads the same probabilities from a vLLM server (exact: it scores each option",
-			"number as part of the prompt with `echo` and `logprobs`). Serve the merged model (export with \"keep merged\"),",
-			"or the base model with this adapter:",
-			"",
-			"```",
-			f"vllm serve {spec['base_model']} --enable-lora --lora-modules {name}=adapter",
-			"```",
-		]
-	if gguf_file:
-		lines += [
-			"",
-			"## GGUF",
-			"",
-			f"`{gguf_file}`{f' (with `{mmproj_file}`)' if mmproj_file else ''} answers each question's prompt with the number of",
-			"the best option. `decisions.json` has the system prompt, the chat template around the user prompt (and the",
-			"`answer_prefix` it puts before an answer), one user prompt per question and the option numbers. For",
-			"probabilities, read the probability of every option number written after the answer prefix",
-			"(llama-server `n_probs`), normalize over the options and divide the log-probabilities by `temperature`.",
-		]
-	return "\n".join(lines) + "\n"
+def write_clients(folder, name, clients):
+	write_text(folder / "client.php", clients["php"])
+	write_text(folder / f"{snake(name)}_client.py", clients["python"])
+	write_text(folder / f"{pascal(name)}Client.cs", clients["csharp"])
 
 
-def prompt_template(adapter_dir, spec):
-	"""The chat template around the user prompt, as text before and after it, so clients that send raw prompts
-	(vLLM completions) build exactly what the model was trained on. None for image runs or on failure."""
-	if vision.is_vision(spec) or not (adapter_dir / "tokenizer_config.json").exists():
-		return None
-	try:
-		from transformers import AutoTokenizer
-
-		from .prompts import FALLBACK_CHAT_TEMPLATE, build_messages, render_chat
-
-		tokenizer = AutoTokenizer.from_pretrained(str(adapter_dir))
-		if not getattr(tokenizer, "chat_template", None):
-			tokenizer.chat_template = FALLBACK_CHAT_TEMPLATE
-		mark, answer = "\u241fUSER\u241f", "\u241fANSWER\u241f"
-		prompt = render_chat(tokenizer, build_messages(spec["system_prompt"], mark), True)
-		before, _, after = prompt.partition(mark)
-		# What the template writes between the prompt and the answer (a space for Mistral-style templates):
-		# training learned the number after it, so raw-prompt clients must send it too.
-		full = render_chat(tokenizer, build_messages(spec["system_prompt"], mark, answer), False)
-		lead = full[len(prompt):full.index(answer)] if full.startswith(prompt) and answer in full else ""
-		return {"before": before, "after": after, "answer_prefix": lead} if after or before else None
-	except Exception as e:  # the export is still usable without it
-		log(f"No prompt template for raw-prompt clients: {e}")
-		return None
-
-
-def decision_contract(spec, name, metrics, template=None, curves=None):
-	"""decisions.json: everything a client needs to ask this model's questions and read its answers."""
-	report = (metrics or {}).get("decisions") or {}
-	curves = curves or {}
-	questions = []
-	for q in spec["questions"]:
-		item = decisions.api_question(q)
-		item["prompt"] = decisions.user_prompt("{input}", q, image=vision.is_vision(spec))
-		item["numbers"] = decisions.option_ids(len(q["options"]))
-		if curves.get(q["name"]):
-			item["auto_min_confidence"] = decisions.auto_threshold(curves[q["name"]], decisions.DEFAULT_TARGET)
-		questions.append(item)
-	return {
-		"format": "llmzempic-decisions/1",
-		"name": name,
-		"base_model": spec["base_model"],
-		"input_kind": spec.get("input_kind", "text"),
-		"instructions": spec.get("instructions", ""),
-		"system_prompt": spec["system_prompt"],
-		"prompt_template": template,
-		"questions": questions,
-		"answer": "The number of one option, as listed in the prompt (numbers are zero-padded to one width).",
-		"temperature": report.get("temperature", 1.0),
-		"curves": curves,
-	}
-
-
-def write_decision_files(export_dir, spec, name, gguf_file, ctx, metrics, mmproj_file=None, template=None, curves=None):
-	"""Decision runs: the questions, prompts and calibration, and Decisions API and vLLM clients."""
+def write_deploy_files(export_dir, spec, name, gguf_file, ctx, metrics, mmproj_file=None, image_tokens=None, template=None, curves=None, tokens=None):
 	integration = export_dir / "integration"
 	integration.mkdir(parents=True, exist_ok=True)
-	questions = spec["questions"]
-	(export_dir / "system_prompt.txt").write_text(spec["system_prompt"], encoding="utf-8")
+	write_text(export_dir / "system_prompt.txt", spec["system_prompt"])
 	if gguf_file:
-		(export_dir / "Modelfile").write_text(modelfile_text(spec, gguf_file, ctx, mmproj_file), encoding="utf-8")
-	contract = decision_contract(spec, name, metrics, template, curves)
-	write_json(export_dir / "decisions.json", contract)
-	snippets = all_decision_snippets(name, questions)
-	(integration / f"{snake(name)}_decisions.py").write_text(snippets["python"], encoding="utf-8")
-	(integration / "decisions.php").write_text(snippets["php"], encoding="utf-8")
-	(integration / f"{pascal(name)}Decisions.cs").write_text(snippets["csharp"], encoding="utf-8")
-	(integration / "decisions-request.json").write_text(json.dumps(request_body(name, questions), indent=2, ensure_ascii=False), encoding="utf-8")
-	if template:
-		(integration / f"{snake(name)}_vllm.py").write_text(vllm_client(contract), encoding="utf-8")
-	(export_dir / "README.md").write_text(decision_readme(spec, name, gguf_file, metrics, contract, mmproj_file), encoding="utf-8")
-	write_json(export_dir / "llmzempic.json", {
-		"name": name,
-		"project": spec["project_name"],
-		"base_model": spec["base_model"],
-		"input_kind": spec.get("input_kind", "text"),
-		"answer_mode": "decisions",
-		"gguf": gguf_file,
-		"mmproj": mmproj_file,
-		"context_size": ctx,
-		"adapter": "adapter",
-		"decisions": "decisions.json",
-		"metrics": metrics,
-		"exported": time.time(),
-	})
-
-
-def copy_decision_model(run_dir, export_dir):
-	"""The LoRA adapter (a few MB) and calibration, so the export folder serves on its own."""
-	shutil.rmtree(export_dir / "adapter", ignore_errors=True)
-	shutil.copytree(run_dir / "adapter", export_dir / "adapter")
-	if (run_dir / "calibration.json").exists():
-		shutil.copyfile(run_dir / "calibration.json", export_dir / "calibration.json")
-
-
-def write_deploy_files(export_dir, spec, name, gguf_file, ctx, metrics, mmproj_file=None, image_tokens=None, template=None, curves=None):
+		write_text(export_dir / "Modelfile", modelfile_text(spec, gguf_file, ctx, mmproj_file))
 	if decisions.is_decision_spec(spec):
-		write_decision_files(export_dir, spec, name, gguf_file, ctx, metrics, mmproj_file, template, curves)
+		write_decision_files(export_dir, spec, name, gguf_file, ctx, metrics, mmproj_file, image_tokens, template, curves, tokens)
 		return
-	integration = export_dir / "integration"
-	integration.mkdir(parents=True, exist_ok=True)
 	schema, refs = export_contract(spec["schema"], spec.get("datasets"))
-	(export_dir / "schema.json").write_text(json.dumps(schema, indent=2, ensure_ascii=False), encoding="utf-8")
-	(export_dir / "system_prompt.txt").write_text(spec["system_prompt"], encoding="utf-8")
-	if gguf_file:
-		(export_dir / "Modelfile").write_text(modelfile_text(spec, gguf_file, ctx, mmproj_file), encoding="utf-8")
+	write_text(export_dir / "schema.json", json.dumps(schema, indent=2, ensure_ascii=False))
 	is_image = vision.is_vision(spec)
-	snippets = all_snippets(name, schema, spec["system_prompt"], gguf_file, ctx, is_image, mmproj_file, image_tokens, refs)
-	(integration / "client.php").write_text(snippets["php"], encoding="utf-8")
-	(integration / f"{snake(name)}_client.py").write_text(snippets["python"], encoding="utf-8")
-	(integration / f"{pascal(name)}Client.cs").write_text(snippets["csharp"], encoding="utf-8")
-	(integration / "llama-server-request.json").write_text(
-		json.dumps(
-			llama_server_request(spec["system_prompt"], None if refs else schema, "" if is_image else "Text to analyze", is_image),
-			indent=2, ensure_ascii=False,
-		),
-		encoding="utf-8",
-	)
-	(export_dir / "README.md").write_text(readme_text(spec, name, gguf_file, ctx, metrics, mmproj_file, image_tokens, refs), encoding="utf-8")
+	max_tokens = (metrics or {}).get("max_answer_tokens")
+	snippets = all_snippets(name, schema, spec["system_prompt"], gguf_file, ctx, is_image, mmproj_file, image_tokens, refs, max_tokens)
+	write_clients(integration, name, snippets)
+	if not refs:
+		(integration / "ollama").mkdir(exist_ok=True)
+		write_clients(integration / "ollama", name, ollama_clients(name, schema, is_image))
+	request = llama_server_request(spec["system_prompt"], None if refs else schema, "" if is_image else "Text to analyze", is_image, max_tokens)
+	write_text(integration / "llama-server-request.json", json.dumps(request, indent=2, ensure_ascii=False))
+	write_text(export_dir / "README.md", readme_text(spec, name, gguf_file, ctx, metrics, mmproj_file, image_tokens, refs))
 	write_json(export_dir / "llmzempic.json", {
 		"name": name,
 		"project": spec["project_name"],
@@ -483,6 +339,7 @@ def write_deploy_files(export_dir, spec, name, gguf_file, ctx, metrics, mmproj_f
 		"mmproj": mmproj_file,
 		"image_max_tokens": image_tokens,
 		"context_size": ctx,
+		"max_answer_tokens": max_tokens,
 		"system_prompt": spec["system_prompt"],
 		"schema": schema,
 		"datasets": refs,
@@ -502,7 +359,7 @@ def write_value_files(export_dir, spec, resolver):
 	for dataset_id in sorted(referenced_ids(spec["schema"])):
 		with open(folder / f"{dataset_id}.txt", "w", encoding="utf-8", newline="\n") as f:
 			f.writelines(f"{value}\n" for value in values(dataset_id))
-	(export_dir / "grammar.gbnf").write_text(values_grammar(spec["schema"], values), encoding="utf-8", newline="\n")
+	write_text(export_dir / "grammar.gbnf", values_grammar(spec["schema"], values))
 
 
 def run_export(run_dir, status):
@@ -522,13 +379,21 @@ def run_export(run_dir, status):
 
 	for old in export_dir.glob("*.gguf"):
 		old.unlink()
-	template = curves = None
+	template = curves = tokens = None
 	if decisions.is_decision_spec(spec):
 		status.update(stage="Copying the adapter and calibration")
 		copy_decision_model(run_dir, export_dir)
-		template = prompt_template(run_dir / "adapter", spec)
+		try:
+			template, tokens = client_parts(run_dir / "adapter", spec)
+		except Exception as e:  # the export still serves with `llmzempic serve`
+			log(f"No prompt template for raw-prompt clients: {e}")
+		if not (template and tokens):
+			notes.append(
+				"This model's prompt template couldn't be read, so the export has no llama-server clients. "
+				"It still answers through `llmzempic serve`."
+			)
 		curves = (read_json(run_dir / "calibration.json", {}) or {}).get("curves")
-	write_deploy_files(export_dir, spec, name, None, ctx, metrics, template=template, curves=curves)
+	write_deploy_files(export_dir, spec, name, None, ctx, metrics, template=template, curves=curves, tokens=tokens)
 	has_refs = bool(referenced_ids(spec["schema"]))
 	if has_refs:
 		status.update(stage="Writing data set lists and grammar")
@@ -568,7 +433,7 @@ def run_export(run_dir, status):
 					f"llama-quantize was not found, so the GGUF is f16. Ollama will quantize it to {gguf_type} "
 					f"with: ollama create {name} --quantize {ollama_quantize} -f Modelfile"
 				)
-		write_deploy_files(export_dir, spec, name, gguf_file, ctx, metrics, mmproj_file, image_tokens, template, curves)
+		write_deploy_files(export_dir, spec, name, gguf_file, ctx, metrics, mmproj_file, image_tokens, template, curves, tokens)
 		if not has_refs and not decisions.is_decision_spec(spec):
 			status.update(stage="Building grammar")
 			if not write_grammar(llama_dir, export_dir):

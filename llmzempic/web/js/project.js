@@ -16,7 +16,7 @@ export async function selectRun(runId) {
 	S.runId = runId;
 	S.run = data;
 	S.events = data.events;
-	S.snippets = null;
+	S.guide = null;
 }
 
 export async function pollRun() {
@@ -81,7 +81,7 @@ export async function loadProject(pid) {
 	Object.assign(S, {
 		pid, view, config: view.config, savedChecks: checksKey(view.config), runs: runs.runs,
 		query: { filter: "all", search: "", label: null, offset: 0 }, selectAll: false,
-		runId: null, run: null, events: [], snippets: null, tryInput: "", tryImage: null, importWarnings: null, stats: null,
+		runId: null, run: null, events: [], guide: null, tryInput: "", tryImage: null, importWarnings: null, stats: null,
 	});
 	S.selection.clear();
 	S.jsonEditing.clear();

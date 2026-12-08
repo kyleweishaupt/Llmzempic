@@ -1,10 +1,8 @@
 """Ready-to-paste client code for calling an exported model from other projects.
 
-Every client asks the server to constrain decoding to the JSON Schema (Ollama `format`,
-llama-server `response_format`), so responses always parse; the fine-tune makes them correct.
-Data set projects get llama-server clients instead (server_clients.py): the server loads a grammar
-that holds every data set field to its list. Clients for image models take an image file (sent
-base64-encoded) plus optional text.
+The clients call llama.cpp's llama-server (server_clients.py), which holds every answer to the output
+schema; the fine-tune makes the answers correct. The Ollama clients here are the second option, written to
+integration/ollama/. Clients for image models take an image file (sent base64-encoded) plus optional text.
 """
 
 import json
@@ -187,7 +185,7 @@ if __name__ == "__main__":
 IMAGE_PLACEHOLDER = "data:image/jpeg;base64,PUT_BASE64_IMAGE_HERE"
 
 
-def llama_server_request(system_prompt, schema, example_input="Text to analyze", vision=False):
+def llama_server_request(system_prompt, schema, example_input="Text to analyze", vision=False, max_tokens=None):
 	"""Without a schema (data set projects) the server's --grammar-file does the constraining: a
 	response_format would make it build a grammar for every request instead."""
 	content = example_input
@@ -203,6 +201,8 @@ def llama_server_request(system_prompt, schema, example_input="Text to analyze",
 		],
 		"temperature": 0,
 	}
+	if max_tokens:
+		request["max_tokens"] = max_tokens
 	if schema is not None:
 		request["response_format"] = {"type": "json_schema", "json_schema": {"name": "output", "schema": schema}}
 	return request
@@ -227,23 +227,38 @@ def llama_server_usage(gguf_file, ctx, mmproj_file=None, image_tokens=None, gram
 	return usage + "curl http://localhost:8080/v1/chat/completions -H \"Content-Type: application/json\" -d @llama-server-request.json\n"
 
 
-def all_snippets(name, schema, system_prompt, gguf_file=None, ctx=4096, vision=False, mmproj_file=None, image_tokens=None, refs=None):
+def ollama_clients(name, schema, vision=False):
+	"""Clients that call the model through Ollama instead; written to integration/ollama/."""
+	return {"php": php_client(name, schema, vision), "csharp": csharp_client(name, schema, vision), "python": python_client(name, schema, vision)}
+
+
+def ollama_usage(name):
+	return (
+		"# Ollama can run this model too. From the export folder:\n"
+		f"ollama create {name} -f Modelfile\n\n"
+		"# Clients that call Ollama are in integration/ollama/ (PHP, C#, Python); they send schema.json as \"format\".\n"
+		"# Ollama shortens an input that is longer than the context window without saying so;\n"
+		"# llama-server refuses it, so prefer llama-server when inputs can be long.\n"
+	)
+
+
+def all_snippets(name, schema, system_prompt, gguf_file=None, ctx=4096, vision=False, mmproj_file=None, image_tokens=None, refs=None, max_tokens=None):
+	"""The clients call llama-server: with the schema in each request, or, for data set projects, with
+	grammar.gbnf loaded at startup (a response_format would make the server build a grammar per request)."""
 	example = "" if vision else "Text to analyze"
 	if vision and gguf_file and not mmproj_file:
 		mmproj_file = f"mmproj-{name}-f16.gguf"
-	request = llama_server_request(system_prompt, None if refs else schema, example, vision)
-	if refs:
-		serve = llama_server_command(gguf_file, ctx, mmproj_file if vision else None, image_tokens, True)
-		clients = {
-			"php": php_server_client(name, system_prompt, vision, refs, serve),
-			"csharp": csharp_server_client(name, schema, system_prompt, vision, refs, serve),
-			"python": python_server_client(name, system_prompt, vision, refs, serve),
-		}
-	else:
-		clients = {"php": php_client(name, schema, vision), "csharp": csharp_client(name, schema, vision), "python": python_client(name, schema, vision)}
-	return {
-		**clients,
-		"llama_server": llama_server_usage(gguf_file, ctx, mmproj_file if vision else None, image_tokens, bool(refs))
+	images = mmproj_file if vision else None
+	serve = llama_server_command(gguf_file, ctx, images, image_tokens, bool(refs))
+	request = llama_server_request(system_prompt, None if refs else schema, example, vision, max_tokens)
+	snippets = {
+		"php": php_server_client(name, schema, system_prompt, vision, refs, serve, max_tokens),
+		"csharp": csharp_server_client(name, schema, system_prompt, vision, refs, serve, max_tokens),
+		"python": python_server_client(name, schema, system_prompt, vision, refs, serve, max_tokens),
+		"llama_server": llama_server_usage(gguf_file, ctx, images, image_tokens, bool(refs))
 		+ "\n# llama-server-request.json\n"
 		+ json.dumps(request, indent=2, ensure_ascii=False),
 	}
+	if not refs:
+		snippets["ollama"] = ollama_usage(name)
+	return snippets

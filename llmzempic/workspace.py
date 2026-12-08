@@ -65,7 +65,10 @@ def slugify(name):
 	return slug[:60] or "project"
 
 
-def default_config(name="", template_id="classification"):
+def default_config(name="", template_id=None):
+	"""A new project's settings. Only a starting point chosen by name sets the answer mode: everything else
+	(loading a stored project, importing a package, a copy) is JSON unless its own config says otherwise, so
+	projects saved before answer modes existed never change kind."""
 	template = get_template(template_id)
 	input_kind = template.get("input_kind", "text")
 	return {
@@ -75,7 +78,7 @@ def default_config(name="", template_id="classification"):
 		"instructions": template["instructions"],
 		"schema": copy.deepcopy(template["schema"]),
 		"include_schema_in_prompt": True,
-		"answer_mode": "json",
+		"answer_mode": template["answer_mode"] if template_id else "json",
 		"training": dict(DEFAULT_TRAINING),
 	}
 
@@ -198,7 +201,7 @@ class Workspace:
 				return project
 		raise KeyError(name_or_path)
 
-	def create(self, name, template_id="classification"):
+	def create(self, name, template_id=None):
 		slug = slugify(name)
 		project_id, n = slug, 1
 		while (self.projects_dir / project_id).exists():

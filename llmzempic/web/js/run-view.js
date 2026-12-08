@@ -2,11 +2,8 @@ import { api } from "./api.js";
 import { button, callout, h, icon, mount, pill } from "./dom.js";
 import { lossChart } from "./chart.js";
 import { toastError } from "./feedback.js";
-import { duration, plural, when } from "./format.js";
-import { evaluationView, metricTiles } from "./evaluation.js";
+import { duration, pct, plural, shortModel, when } from "./format.js";
 import { loadRuns, selectRun } from "./project.js";
-import { monitorCard } from "./monitor.js";
-import { tryPanel } from "./try.js";
 import { S, app } from "./state.js";
 
 const STATE = {
@@ -21,6 +18,25 @@ export function statePill(status) {
 	const state = (status && status.state) || "unknown";
 	const [tone, text, iconName] = STATE[state] || ["", state, null];
 	return pill(text, tone, { dot: !iconName, live: state === "running", iconName });
+}
+
+// Decision runs are scored by accuracy over all questions; JSON runs by exact match.
+const scoreText = (m) => (m && m.decisions ? `accuracy ${pct(m.decisions.accuracy)}` : `exact match ${pct(m && m.exact_match)}`);
+
+// Picks which completed run the Test and Export steps show.
+export function runSelect(onChange) {
+	const completed = S.runs.filter((r) => r.status.state === "completed");
+	const select = h("select", { "aria-label": "Run" }, completed.map((r) => h("option", { value: r.id, selected: r.id === S.runId },
+		`${when(r.created) || r.id}, ${shortModel(r.base_model)}, ${scoreText(r.metrics)}`)));
+	select.addEventListener("change", async () => {
+		try {
+			await selectRun(select.value);
+		} catch (e) {
+			toastError(e);
+		}
+		onChange();
+	});
+	return select;
 }
 
 function planChips(st) {
@@ -78,7 +94,7 @@ function skippedNote(run) {
 	if (!run.skipped || !s) return null;
 	return h("details", { class: "card card-pad skipped" },
 		h("summary", {}, icon("alert"), `${plural(run.skipped, "example")} skipped: longer than ${s.max_length.toLocaleString()} tokens`),
-		h("p", { class: "muted small" }, "Raise Max tokens per example on the Model tab to train on them, or shorten their inputs."),
+		h("p", { class: "muted small" }, "Raise Max tokens per example in the advanced settings to train on them, or shorten their inputs."),
 		h("div", { class: "row wrap" }, s.ids.map((id) => h("code", { class: "small" }, id))),
 		run.skipped > s.ids.length ? h("p", { class: "faint small" }, `…and ${(run.skipped - s.ids.length).toLocaleString()} more (listed in skipped.json in the run folder).`) : null,
 	);
@@ -109,15 +125,12 @@ export function renderRunDetail(el) {
 		planChips(st),
 		running ? progress(st) : null,
 		st.error ? callout("bad", "alert-circle", h("b", {}, "Training failed. "), st.error) : null,
+		st.state === "completed" ? h("div", { class: "export-cta" },
+			h("div", {}, h("b", {}, `Trained: ${scoreText(run.metrics)}.`), h("p", { class: "muted small" }, "See the scores on examples it never saw, and try it on your own input.")),
+			button("Test this model", { icon: "flask", kind: "primary", onclick: () => app.showTab("test") })) : null,
 		skippedNote(run),
 		overlapNote(run),
 		chart ? h("section", { class: "card card-pad" }, chart) : null,
-		run.evaluation ? evaluationView(run.evaluation) : run.metrics ? metricTiles(run.metrics) : null,
-		st.state === "completed" && run.monitored ? monitorCard(run) : null,
-		st.state === "completed" ? tryPanel(run) : null,
-		st.state === "completed" ? h("div", { class: "export-cta" },
-			h("div", {}, h("b", {}, "Happy with the results?"), h("p", { class: "muted small" }, "Export a GGUF model and client code for your apps.")),
-			button("Export this model", { icon: "box", kind: "primary", onclick: () => app.showTab("export") })) : null,
 		logBox,
 	);
 	log.scrollTop = log.scrollHeight;

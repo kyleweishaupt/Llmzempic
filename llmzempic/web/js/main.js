@@ -4,17 +4,17 @@ import { newProjectDialog, settingsDialog } from "./dialogs.js";
 import { renderExamples } from "./examples.js";
 import { renderExport } from "./export.js";
 import { saver, toastError } from "./feedback.js";
-import { renderModel } from "./model.js";
 import { loadProjects, loadRuns, pollRun, selectRun } from "./project.js";
 import { loadDatasets } from "./datasets.js";
 import { importPackage } from "./packages.js";
 import { closeDrawer, openDatasets, openDrawer, openProject, renderProjectHead, renderSidebar, renderStepper, renderWelcome, showTab } from "./shell.js";
 import { S, app } from "./state.js";
 import { renderTask } from "./task.js";
+import { renderTest } from "./test.js";
 import { renderTrain } from "./train.js";
 
 Object.assign(app, {
-	views: { task: renderTask, examples: renderExamples, model: renderModel, train: renderTrain, export: renderExport },
+	views: { task: renderTask, examples: renderExamples, train: renderTrain, test: renderTest, export: renderExport },
 	showTab, openProject, renderSidebar, renderStepper, renderProjectHead,
 	newProject: newProjectDialog,
 	refreshSystem: async () => {
@@ -49,7 +49,7 @@ async function refreshAfterJob() {
 	if (!S.pid) return;
 	await loadRuns();
 	if (S.runId) await selectRun(S.runId);
-	if (S.tab === "train" || S.tab === "export") showTab(S.tab);
+	if (S.tab === "train" || S.tab === "test" || S.tab === "export") showTab(S.tab);
 	else renderStepper();
 }
 
@@ -67,6 +67,7 @@ async function poll() {
 			if (job.run_id === S.runId) {
 				await pollRun();
 				if (S.tab === "train") app.renderRunDetail();
+				if (S.tab === "test") renderTest();
 				if (S.tab === "export") renderExport();
 			}
 			renderStepper();

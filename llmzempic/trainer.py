@@ -456,6 +456,8 @@ def run_training(run_dir, status):
 	else:
 		texts = answer(model, processor, spec, rows, run_dir / "images", max_new, max(1, batch_size), torch)
 		evaluation = score_predictions(rows, texts, spec["schema"])
+		# Room for the longest answer seen in training: the exported clients cap a reply at this.
+		evaluation["max_answer_tokens"] = max_new
 		log(f"JSON valid {evaluation['json_valid']:.0%}  schema valid {evaluation['schema_valid']:.0%}  exact match {evaluation['exact_match']:.0%}")
 	evaluation["eval_on"] = eval_on
 	write_json(run_dir / "eval.json", evaluation)

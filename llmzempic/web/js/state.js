@@ -34,7 +34,8 @@ export const S = {
 	mistakesOnly: false,
 	tryInput: "",
 	tryImage: null,
-	snippets: null,
+	guide: null, // how to use the selected run from code: clients, serve command, answer shape
+	modelMemory: null, // the model picker's slider, in GB; null until first opened (then this machine's)
 	snippetTab: "php",
 	schemaMode: "visual",
 	screen: "welcome",

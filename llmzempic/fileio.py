@@ -22,6 +22,12 @@ def read_json(path, default=None):
 	return default
 
 
+def write_text(path, text):
+	"""Files that travel with a model keep "\\n" line ends on every OS: a prompt embedded in one must reach
+	the model byte for byte as training wrote it, and Windows would otherwise write "\\r\\n"."""
+	Path(path).write_text(text, encoding="utf-8", newline="\n")
+
+
 def write_json(path, data):
 	"""Write JSON atomically so readers in other processes never see a partial file."""
 	path = Path(path)

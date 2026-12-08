@@ -1,5 +1,6 @@
 import { api } from "./api.js";
-import { $, button, callout, field, h, icon, menu, mount, pill, seg, toggleSwitch } from "./dom.js";
+import { $, button, callout, field, h, icon, menu, mount, toggleSwitch } from "./dom.js";
+import { DOORS, modal } from "./dialogs.js";
 import { confirmAction, saver, toast, toastError } from "./feedback.js";
 import { jsonBlock } from "./json-view.js";
 import { scheduleConfigSave } from "./project.js";
@@ -12,64 +13,14 @@ const KIND_CARDS = [
 	["image", "image", "Images", "Photos or screenshots, with optional text."],
 ];
 
-const ANSWER_CARDS = [
-	["json", "braces", "JSON", "Generates a JSON object shaped like the output below."],
-	["decisions", "sliders", "Decisions", "Probabilities for every option of each option list and yes/no field. Fast: nothing is generated."],
-];
-
-const SCORE_KEY = "x-score";
 const isDecisions = () => S.config.answer_mode === "decisions";
-const isNumber = (prop) => Boolean(prop) && [prop.type].flat().every((t) => t === "number" || t === "integer" || t === "null") && [prop.type].flat().some((t) => t === "number" || t === "integer");
-
-// The questions a decision model answers: one per top-level option list (choice, or score when ordered) or yes/no field.
-function decisionQuestions() {
-	const props = (S.config.schema && S.config.schema.properties) || {};
-	return Object.entries(props).map(([name, prop]) => {
-		if (prop && Array.isArray(prop.enum)) return { name, prop, type: prop[SCORE_KEY] ? "score" : "choice", options: prop.enum };
-		if (prop && prop.type === "boolean") return { name, prop, type: "predicate", options: ["Yes", "No"] };
-		return { name, prop, type: null, options: [] };
-	});
-}
-
-function setScore(prop, ordered) {
-	if (ordered) prop[SCORE_KEY] = true;
-	else delete prop[SCORE_KEY];
-	scheduleConfigSave();
-	renderTask();
-}
-
-function questionsCard() {
-	const questions = decisionQuestions();
-	const TYPE = { choice: "Choice", score: "Score", predicate: "Yes / no" };
-	return h("section", { class: "card" },
-		h("div", { class: "card-head" },
-			h("div", {},
-				h("h2", { class: "section-title" }, "Questions"),
-				h("p", { class: "muted small" }, "Each output field is a question, asked on its own. The model answers with the number of an option, and every option gets a calibrated probability."),
-			),
-		),
-		h("div", { class: "card-body stack" },
-			questions.length ? h("ul", { class: "question-list" }, questions.map((q) => h("li", { class: "question" },
-				h("div", { class: "spread" },
-					h("span", { class: "row-tight" }, h("code", {}, q.name), q.type ? pill(TYPE[q.type], q.type === "predicate" ? "info" : "") : pill("Not a question", "bad", { iconName: "alert" })),
-					q.type === "choice" || q.type === "score"
-						? seg([["choice", "Choice"], ["score", "Ordered score"]], q.type, (v) => setScore(q.prop, v === "score"), { label: `${q.name} answer type` })
-						: null,
-				),
-				h("span", { class: "muted small" }, q.prop && q.prop.description ? q.prop.description : q.type ? "Add a description to the field to phrase the question." : isNumber(q.prop)
-					? "Numbers can't be questions, and every answer already comes with a confidence: remove this field." : "Only option lists and yes/no fields can be questions."),
-				q.options.length ? h("span", { class: "faint small ellipsis" }, q.type === "score" ? `Levels, lowest first: ${q.options.join(" < ")}` : q.options.join(", ")) : null,
-			))) : h("p", { class: "faint" }, "Add option lists or yes/no fields to the output."),
-		),
-	);
-}
 
 function pane() { return $("#tab-task"); }
 
 function previewBody() {
 	const parsed = fromSchema(S.config.schema);
 	if (!parsed.ok) return h("p", { class: "faint" }, "A preview appears for schemas the visual editor understands.");
-	if (!parsed.root.fields.length) return h("p", { class: "faint" }, "Add output fields to see the answer take shape.");
+	if (!parsed.root.fields.length) return h("p", { class: "faint" }, isDecisions() ? "Add a question to see the answer take shape." : "Add output fields to see the answer take shape.");
 	return jsonBlock(sample(parsed.root, Object.fromEntries(S.datasets.map((d) => [d.id, d.name]))));
 }
 
@@ -110,11 +61,41 @@ async function setInputKind(kind) {
 	renderTask();
 }
 
+function setAnswerMode(mode) {
+	if (mode === (S.config.answer_mode || "json")) return;
+	S.config.answer_mode = mode;
+	scheduleConfigSave();
+	app.renderProjectHead();
+	renderTask();
+}
+
+// Both are chosen when the project is made; this is where they change afterwards.
+export function changeTypeDialog() {
+	const body = h("div", { class: "dialog-body" });
+	const cards = (label, options, current, onPick) => h("div", { class: "field" },
+		h("span", { class: "field-label" }, label),
+		h("div", { class: "choice-cards", role: "radiogroup", "aria-label": label }, options.map(([value, iconName, title, text]) => h("button", {
+			type: "button", role: "radio", class: "choice-card", "aria-checked": String(current === value),
+			onclick: async () => { await onPick(value); draw(); },
+		}, h("span", { class: "choice-icon" }, icon(iconName)), h("span", {}, h("b", {}, title), h("span", { class: "muted small" }, text)),
+			current === value ? icon("check-circle", "choice-check") : null))));
+	const draw = () => mount(body,
+		cards("Input", KIND_CARDS, S.config.input_kind || "text", setInputKind),
+		cards("What the model does", DOORS, S.config.answer_mode || "json", setAnswerMode));
+	draw();
+	const dlg = modal((close) => [
+		h("div", { class: "dialog-head" }, h("div", {}, h("h2", {}, "Input and answer type"), h("p", {}, "Your examples stay; they are checked again against the new type."))),
+		body,
+		h("div", { class: "dialog-foot" }, button("Done", { kind: "primary", onclick: close })),
+	]);
+	dlg.classList.add("wide");
+}
+
 async function applyTemplate(t) {
 	const ok = await confirmAction({
-		title: `Use the "${t.name}" template?`,
-		text: "It replaces the instructions, the output structure and the input type.",
-		action: "Use template",
+		title: `Use the "${t.name}" starting point?`,
+		text: `It replaces the instructions, the ${isDecisions() ? "questions" : "output structure"} and the input type.`,
+		action: "Use it",
 	});
 	if (!ok) return;
 	S.config.instructions = t.instructions;
@@ -159,27 +140,34 @@ function jsonEditor() {
 	return h("div", { class: "stack" }, area, status);
 }
 
-function outputCard() {
+// The questions a decision model answers, or the fields an extraction model fills in: one editor, two faces.
+function answerCard() {
+	const decide = isDecisions();
 	const parsed = fromSchema(S.config.schema);
 	const mode = parsed.ok ? S.schemaMode : "json";
 	const body = mode === "visual"
-		? schemaEditor(parsed.root, (schema) => { S.config.schema = schema; scheduleConfigSave(); updatePreview(); })
+		? schemaEditor(parsed.root, (schema) => { S.config.schema = schema; scheduleConfigSave(); updatePreview(); }, { decide })
 		: jsonEditor();
-	const templates = S.catalog.templates;
+	// Starting points of the other kind would change what the project is; that lives in the project menu.
+	const points = S.catalog.templates.filter((t) => t.answer_mode === (S.config.answer_mode || "json"));
 	return h("section", { class: "card" },
 		h("div", { class: "card-head" },
 			h("div", {},
-				h("h2", { class: "section-title" }, "Output"),
-				h("p", { class: "muted small" }, isDecisions()
-					? "The answers as a JSON object: examples are labeled with it, and the model's top answers come back in this shape."
-					: "The JSON object the model answers with. Every example is checked against it."),
+				h("h2", { class: "section-title" }, decide ? "Questions" : "Output"),
+				h("p", { class: "muted small" }, decide
+					? "What the model decides. Each question is answered on its own, from your options or with yes or no, with a confidence."
+					: "The fields the model fills in. Every example is checked against them."),
 			),
 			h("div", { class: "row" },
-				seg([["visual", "Visual"], ["json", "JSON Schema"]], mode, (m) => { S.schemaMode = m; renderTask(); }, { label: "Editor", disabled: !parsed.ok }),
 				menu(button("Start from…", { icon: "layers", kind: "secondary", size: "sm" }), [
-					...templates.map((t) => ({ label: t.name, icon: t.input_kind === "image" ? "image" : "text", onclick: () => applyTemplate(t) })),
+					...points.map((t) => ({ label: t.name, icon: t.input_kind === "image" ? "image" : "text", onclick: () => applyTemplate(t) })),
 					"-",
 					{ label: "Infer from example answers", icon: "braces", disabled: !S.counts.all, onclick: inferSchema },
+				]),
+				menu(button(null, { icon: "more", kind: "ghost", size: "sm", title: "More" }), [
+					mode === "visual"
+						? { label: "Edit as JSON Schema", icon: "braces", onclick: () => { S.schemaMode = "json"; renderTask(); } }
+						: { label: "Edit visually", icon: "list", disabled: !parsed.ok, onclick: () => { S.schemaMode = "visual"; renderTask(); } },
 				]),
 			),
 		),
@@ -187,10 +175,6 @@ function outputCard() {
 			parsed.ok ? null : callout("info", "info", h("b", {}, "Edit as JSON. "), `${parsed.reason} The visual editor covers text, numbers, yes/no, option lists, lists and nested groups.`),
 			body,
 			h("div", { id: "schema-errors", class: "stack" }),
-			isDecisions() ? null : toggleSwitch("Include the schema in the system prompt (recommended)", S.config.include_schema_in_prompt !== false, (v) => {
-				S.config.include_schema_in_prompt = v;
-				scheduleConfigSave();
-			}),
 		),
 	);
 }
@@ -207,60 +191,46 @@ function basicsCard() {
 		S.config.instructions = instructions.value;
 		scheduleConfigSave();
 	});
-	const kind = S.config.input_kind || "text";
-	const answer = S.config.answer_mode || "json";
 	return h("section", { class: "card card-pad stack-lg" },
 		field("Name", name),
-		h("div", { class: "field" },
-			h("span", { class: "field-label" }, "Input"),
-			h("div", { class: "choice-cards", role: "radiogroup", "aria-label": "Input type" }, KIND_CARDS.map(([value, iconName, title, text]) => h("button", {
-				type: "button", role: "radio", class: "choice-card", "aria-checked": String(kind === value), onclick: () => setInputKind(value),
-			}, h("span", { class: "choice-icon" }, icon(iconName)), h("span", {}, h("b", {}, title), h("span", { class: "muted small" }, text)),
-				kind === value ? icon("check-circle", "choice-check") : null))),
-		),
-		h("div", { class: "field" },
-			h("span", { class: "field-label" }, "Answer"),
-			h("div", { class: "choice-cards", role: "radiogroup", "aria-label": "Answer type" }, ANSWER_CARDS.map(([value, iconName, title, text]) => h("button", {
-				type: "button", role: "radio", class: "choice-card", "aria-checked": String(answer === value), onclick: () => setAnswerMode(value),
-			}, h("span", { class: "choice-icon" }, icon(iconName)), h("span", {}, h("b", {}, title), h("span", { class: "muted small" }, text)),
-				answer === value ? icon("check-circle", "choice-check") : null))),
-		),
-		field("Instructions", instructions, { help: "Tell the model what to decide. This becomes its system prompt, so be specific about edge cases." }),
+		field("Instructions", instructions, { help: "Tell the model what it is looking at and what matters. Be specific about edge cases." }),
 	);
 }
 
 function asideCard() {
 	const copy = button(null, { icon: "copy", kind: "ghost", size: "sm", title: "Copy system prompt", onclick: async (e) => {
 		e.preventDefault(); // inside <summary>: copy without toggling
-		await navigator.clipboard.writeText(S.view.system_prompt);
-		toast("System prompt copied");
+		try {
+			await navigator.clipboard.writeText(S.view.system_prompt);
+			toast("System prompt copied");
+		} catch (err) {
+			toastError(err);
+		}
 	} });
 	return h("aside", { class: "task-aside" },
 		h("section", { class: "card preview-card" },
-			h("div", { class: "card-head" }, h("h2", { class: "section-title" }, "Example answer")),
+			h("div", { class: "card-head" }, h("h2", { class: "section-title" }, "What your app receives")),
 			h("div", { class: "card-body" },
 				h("div", { id: "answer-preview" }, previewBody()),
-				h("p", { class: "faint small" }, "Placeholder values in the shape your model will return."),
+				h("p", { class: "faint small" }, isDecisions() ? "Placeholder values. Each answer also comes with a confidence." : "Placeholder values in the shape your model will return."),
 			),
 		),
 		h("details", { class: "card prompt-card" },
 			h("summary", { class: "card-head" }, h("span", { class: "section-title" }, "System prompt"), copy),
-			h("div", { class: "card-body" }, h("pre", { id: "system-prompt", class: "code-block scroll small" }, S.view.system_prompt)),
+			h("div", { class: "card-body stack" },
+				h("pre", { id: "system-prompt", class: "code-block scroll small" }, S.view.system_prompt),
+				isDecisions() ? null : toggleSwitch("Include the schema in the prompt (recommended)", S.config.include_schema_in_prompt !== false, (v) => {
+					S.config.include_schema_in_prompt = v;
+					scheduleConfigSave();
+				}),
+			),
 		),
 	);
 }
 
-function setAnswerMode(mode) {
-	if (mode === (S.config.answer_mode || "json")) return;
-	S.config.answer_mode = mode;
-	scheduleConfigSave();
-	app.renderProjectHead();
-	renderTask();
-}
-
 export function renderTask() {
 	mount(pane(), h("div", { class: "task-grid" },
-		h("div", { class: "stack-lg" }, basicsCard(), isDecisions() ? questionsCard() : null, outputCard()),
+		h("div", { class: "stack-lg" }, basicsCard(), answerCard()),
 		asideCard(),
 	));
 	updateServerBits();

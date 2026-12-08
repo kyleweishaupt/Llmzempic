@@ -5,10 +5,11 @@ import { duration, pct, plural, shortModel } from "./format.js";
 import { renderDatasets } from "./datasets.js";
 import { duplicateProject, exportPackageDialog, importPackage } from "./packages.js";
 import { loadProject, loadProjects, selectRun } from "./project.js";
+import { changeTypeDialog } from "./task.js";
 import { S, activeJob, app, catalogModel, hardware, isImageProject, problemCount } from "./state.js";
 import { applyTheme, currentTheme } from "./theme.js";
 
-const STEPS = [["task", "Task"], ["examples", "Examples"], ["model", "Model"], ["train", "Train"], ["export", "Export"]];
+const STEPS = [["task", "Task"], ["examples", "Examples"], ["train", "Train"], ["test", "Test"], ["export", "Export"]];
 const JOB_LABEL = { train: "Training", export: "Exporting", predict: "Trying a model" };
 
 // ---------- sidebar ----------
@@ -43,7 +44,7 @@ function jobCard() {
 		),
 		h("div", { class: "muted ellipsis" }, project ? project.name : job.project_id),
 		h("div", { class: share === null ? "progress indeterminate" : "progress" }, h("span", { style: share === null ? null : { width: `${Math.round(share * 100)}%` } })),
-		button("View", { kind: "ghost", size: "sm", onclick: () => { closeDrawer(); openProject(job.project_id, job.kind === "export" ? "export" : "train", job.run_id); } }),
+		button("View", { kind: "ghost", size: "sm", onclick: () => { closeDrawer(); openProject(job.project_id, { export: "export", predict: "test" }[job.kind] || "train", job.run_id); } }),
 	);
 }
 
@@ -80,7 +81,7 @@ function stepInfo(tab) {
 		const errors = (S.view.schema_errors || []).length;
 		const fields = Object.keys((S.config.schema && S.config.schema.properties) || {}).length;
 		if (errors) return ["problem", "Schema has problems"];
-		return [S.config.instructions.trim() && fields ? "done" : "todo", plural(fields, "output field")];
+		return [S.config.instructions.trim() && fields ? "done" : "todo", plural(fields, S.config.answer_mode === "decisions" ? "question" : "field")];
 	}
 	if (tab === "examples") {
 		const n = S.counts.all;
@@ -89,15 +90,17 @@ function stepInfo(tab) {
 		if (bad) return ["problem", `${bad.toLocaleString()} to fix`];
 		return [n >= 2 ? "done" : "todo", n ? plural(n, "example") : "None yet"];
 	}
-	if (tab === "model") {
-		const entry = catalogModel(S.config.base_model);
-		if (entry && Boolean(entry.vision) !== isImageProject()) return ["problem", isImageProject() ? "Can't read images" : "Vision model"];
-		return [S.config.base_model ? "done" : "todo", entry ? entry.name : shortModel(S.config.base_model) || "Not chosen"];
-	}
+	const done = S.runs.filter((r) => r.status.state === "completed");
 	if (tab === "train") {
 		if (mine && job.kind === "train") return ["running", "Training…"];
-		const done = S.runs.filter((r) => r.status.state === "completed");
+		const entry = catalogModel(S.config.base_model);
+		if (entry && Boolean(entry.vision) !== isImageProject()) return ["problem", isImageProject() ? "Model can't read images" : "Model is for images"];
 		if (!done.length) return ["todo", S.runs.length ? plural(S.runs.length, "run") : "Not trained"];
+		return ["done", entry ? entry.name : shortModel(S.config.base_model) || plural(done.length, "run")];
+	}
+	if (tab === "test") {
+		if (mine && job.kind === "predict") return ["running", "Trying…"];
+		if (!done.length) return ["todo", "Nothing to test yet"];
 		// Decision runs are scored by accuracy over all questions; JSON runs by exact match.
 		const score = (m) => (m ? (m.decisions ? m.decisions.accuracy : m.exact_match) : 0) || 0;
 		const best = Math.max(...done.map((r) => score(r.metrics)));
@@ -124,9 +127,12 @@ export function renderStepper() {
 
 export function renderProjectHead() {
 	mount($("#project-title"), S.config.name || S.pid);
+	const decide = S.config.answer_mode === "decisions";
 	mount($("#kind-slot"), pill(isImageProject() ? "Images" : "Text", "", { iconName: isImageProject() ? "image" : "text" }),
-		S.config.answer_mode === "decisions" ? pill("Decisions", "info", { iconName: "sliders" }) : null);
+		pill(decide ? "Decide" : "Extract", decide ? "info" : "", { iconName: decide ? "sliders" : "braces" }));
 	mount($("#project-menu"), menu(button(null, { icon: "more", kind: "ghost", title: "Project actions" }), [
+		{ label: "Change input or answer type…", icon: "sliders", onclick: changeTypeDialog },
+		"-",
 		{ label: "Export package…", icon: "download", onclick: exportPackageDialog },
 		{ label: "Duplicate project", icon: "copy", onclick: duplicateProject },
 		"-",
@@ -202,16 +208,16 @@ export function renderWelcome() {
 	const el = $("#welcome");
 	el.hidden = false;
 	const steps = [
-		["Task", "Say what the model should do and design the JSON it answers with."],
-		["Examples", "Add inputs, text or images, with the exact answer you expect."],
-		["Model", "Pick an open model that fits your GPU."],
-		["Train", "Fine-tune with LoRA, then score it on examples it never saw."],
-		["Export", "Get a GGUF model plus PHP, C# and Python clients."],
+		["Task", "Say what the model should decide, or which fields it should fill in."],
+		["Examples", "Add inputs, text or images, with the answer you expect."],
+		["Train", "One button. It starts with a model that fits this machine."],
+		["Test", "See its scores on examples it never saw, and try your own."],
+		["Export", "Get a model file and PHP, C# and Python clients that run on their own."],
 	];
 	mount(el,
 		h("div", { class: "welcome-hero" },
-			h("h1", {}, "Teach a small model to answer in your JSON"),
-			h("p", { class: "lede" }, "Describe a task, show it examples, and Llmzempic fine-tunes an open model on your machine into a specialist that returns the structure your code expects."),
+			h("h1", {}, "Teach a small model one job"),
+			h("p", { class: "lede" }, "Show it examples of a decision to make or of the fields you need. Llmzempic trains an open model on your machine into a specialist that always answers in the shape your code expects."),
 			h("div", { class: "row" },
 				button("New project", { kind: "primary", size: "lg", icon: "plus", onclick: () => app.newProject() }),
 				button("Import a package", { kind: "secondary", size: "lg", icon: "upload", onclick: importPackage })),

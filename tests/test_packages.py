@@ -168,3 +168,29 @@ def test_export_includes_only_uploaded_images(tmp_path):
 	with zipfile.ZipFile(tmp_path / "out.llmz") as z:
 		assert not any("private-notes" in name for name in z.namelist())
 		assert sum(name.startswith("project/images/") for name in z.namelist()) == 1
+
+
+def test_projects_saved_before_answer_modes_stay_json(tmp_path):
+	# Spec: only a starting point chosen by name makes a decision model. A project.json with no
+	# answer_mode loads, copies and travels in a package as the JSON project it has always been.
+	ws = Workspace(tmp_path / "ws")
+	project = make_project(ws, tmp_path)
+	stored = read_json(project.config_path)
+	stored.pop("answer_mode", None)
+	write_json(project.config_path, stored)
+	assert project.load_config()["answer_mode"] == "json"
+	assert duplicate_project(ws, project).load_config()["answer_mode"] == "json"
+
+	package, old_package = export_package(ws, project, tmp_path / "p.llmz"), tmp_path / "old.llmz"
+	with zipfile.ZipFile(package) as source, zipfile.ZipFile(old_package, "w") as target:
+		for name in source.namelist():
+			data = source.read(name)
+			if name == "project/project.json":
+				config = json.loads(data)
+				del config["answer_mode"]
+				data = json.dumps(config).encode()
+			target.writestr(name, data)
+	assert import_package(Workspace(tmp_path / "other"), old_package).load_config()["answer_mode"] == "json"
+
+	assert ws.create("Plain").load_config()["answer_mode"] == "json"
+	assert ws.create("Router", "classification").load_config()["answer_mode"] == "decisions"

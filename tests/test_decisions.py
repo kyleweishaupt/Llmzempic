@@ -122,6 +122,17 @@ def test_answers_report_probabilities_confidence_and_refusals():
 	assert decisions.build_response("m", [], [], usage)["usage"]["input_tokens_details"] == {"cached_tokens": 200}
 
 
+def test_response_carries_the_designed_output_object():
+	scores = [[0.0, -3.0, -3.0, -3.0], [-3.0, -3.0, 0.0, -3.0], [math.log(0.2), math.log(0.8)]]
+	response = decisions.build_response("m", QUESTIONS, scores, 1)
+	assert response["output"] == {"intent": "billing", "urgency": "high", "is_toxic": False}
+	assert "refused" not in response
+	# The option lists answer with 0.87 confidence, the yes/no with 0.80.
+	refused = decisions.build_response("m", QUESTIONS, scores, 1, settings={"min_confidence": 0.85})
+	assert refused["output"] == {"intent": "billing", "urgency": "high", "is_toxic": None}
+	assert refused["refused"] == ["is_toxic"]
+
+
 def test_auto_thresholds_follow_the_held_out_precision_curve():
 	confidences = [0.95, 0.9, 0.85, 0.8, 0.7, 0.6, 0.5, 0.4]
 	correct = [True, True, True, True, False, True, False, False]
